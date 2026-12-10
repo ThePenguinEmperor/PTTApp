@@ -36,6 +36,7 @@ class PttService : Service() {
         const val INVITE_MS = 60000L
         private const val NOTE_ID = 1
         private const val NOTE_CHANNEL = "ptt"
+        private const val LOCK_CHANNEL = "ptt_lock"
 
         /** True unless the user disconnected; kept as a setting. */
         fun isOnline(context: Context): Boolean {
@@ -45,6 +46,17 @@ class PttService : Service() {
         /** Stores the connect choice. */
         fun setOnline(context: Context, online: Boolean) {
             context.getSharedPreferences("ptt", Context.MODE_PRIVATE).edit().putBoolean("online", online).apply()
+        }
+
+        /** This phone's name shown to others: the saved name, else the system device name. */
+        fun deviceName(context: Context): String {
+            val saved = context.getSharedPreferences("ptt", Context.MODE_PRIVATE).getString("name", "") ?: ""
+            return saved.ifBlank { Settings.Global.getString(context.contentResolver, "device_name") ?: Build.MODEL }
+        }
+
+        /** Saves this phone's name; blank returns to the system device name. */
+        fun setDeviceName(context: Context, name: String) {
+            context.getSharedPreferences("ptt", Context.MODE_PRIVATE).edit().putString("name", name.trim().replace('|', ' ')).apply()
         }
 
         /** The running service, or null. */
@@ -84,7 +96,7 @@ class PttService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
-        myName = Settings.Global.getString(contentResolver, "device_name") ?: Build.MODEL
+        myName = deviceName(this)
         voice = Voice(this) { sendAudio(it) }
         locks = takeLocks()
         startInForeground()
@@ -151,6 +163,18 @@ class PttService : Service() {
     /** Starts or stops transmitting, for the widget and the lock screen. */
     fun toggleTalk() {
         if (talking) stopTalk() else startTalk()
+    }
+
+    /** Picks up a new device name and tells the channel at once. */
+    fun nameChanged() {
+        val name = deviceName(this)
+        if (name != myName) {
+            myName = name
+            members.remove(myId)
+            lastHello = 0L
+            announce()
+            onTick()
+        }
     }
 
     /** Leaves the channel and stops the service until the user connects again from the app. */
@@ -392,6 +416,11 @@ class PttService : Service() {
     private fun startInForeground() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(NOTE_CHANNEL, "Push to talk", NotificationManager.IMPORTANCE_LOW))
+        val lock = NotificationChannel(LOCK_CHANNEL, "Push to talk on lock screen", NotificationManager.IMPORTANCE_DEFAULT)
+        lock.setSound(null, null)
+        lock.enableVibration(false)
+        lock.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        manager.createNotificationChannel(lock)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTE_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
@@ -407,12 +436,13 @@ class PttService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val where = channelLabel()
         val count = members.list(System.currentTimeMillis()).size
-        return Notification.Builder(this, NOTE_CHANNEL)
+        return Notification.Builder(this, if (onLockScreen) LOCK_CHANNEL else NOTE_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Push to talk")
             .setContentText(invite?.let { "Invite to " + it.name + " from " + inviteFrom + " - open to answer" } ?: "$where - $count online")
             .setContentIntent(open)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setVisibility(if (onLockScreen) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
             .setActions(*(if (onLockScreen) arrayOf(talkAction(), offAction()) else arrayOf(offAction())))
             .build()

@@ -28,7 +28,8 @@ Private channels also work over mobile data, directly phone to phone.
 
 1. Install the app and open it once.
 2. Allow the microphone (and notifications on Android 13 and later).
-3. Tap **Enable volume keys** and turn on **PTT volume keys** in Accessibility settings.
+3. Open **Settings** in the app, then **Open accessibility settings**. On Xiaomi: **More downloaded services**,
+   **PTT volume keys**, **On**. (Do not use it as the "Volume key shortcut"; that is a different feature.)
 4. Pick a channel. Phones on the same WiFi and channel now see each other.
 
 On Xiaomi (MIUI), also allow **Autostart** and set battery saver to **No restrictions** for PTT,
@@ -48,7 +49,8 @@ so the system does not stop it in the background.
 | Rename or leave | **Rename** (this phone only) or **Leave** (needs a new invite to come back) |
 | Widget | Long-press the home screen, Widgets, PTT. Tap TALK to talk, STOP to end |
 | Disconnect | **Disconnect** at the top of the app, or in the notification. Stays off until you press **Connect** |
-| Lock screen | Tick **Talk button on lock screen**; the notification then shows a Talk action |
+| Lock screen | **Settings**, tick **Talk button on lock screen**; the notification then shows a Talk action. On Xiaomi also allow lock screen notifications for PTT |
+| Your name | **Settings**, **Your name**. Blank uses the phone's name |
 
 ## Limits
 

@@ -33,6 +33,11 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
         <receiver
             android:name=".PttWidget"
             android:exported="false"

@@ -10,7 +10,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -18,7 +17,6 @@ import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -43,11 +41,9 @@ class MainActivity : Activity() {
 
     private lateinit var picker: Spinner
     private lateinit var info: TextView
-    private lateinit var keysButton: Button
     private lateinit var inviteButton: Button
     private lateinit var leaveButton: Button
     private lateinit var renameButton: Button
-    private lateinit var lockBox: CheckBox
     private lateinit var powerButton: Button
     private lateinit var body: LinearLayout
     private lateinit var talkButton: Button
@@ -112,7 +108,7 @@ class MainActivity : Activity() {
         root.setPadding(dp(20), dp(20), dp(20), dp(20))
         root.setBackgroundColor(BACKGROUND)
         val title = TextView(this)
-        title.text = "Push to talk"
+        title.text = "PTT"
         title.textSize = 26f
         title.setTextColor(Color.WHITE)
         title.typeface = Typeface.DEFAULT_BOLD
@@ -120,6 +116,7 @@ class MainActivity : Activity() {
         val header = LinearLayout(this)
         header.gravity = Gravity.CENTER_VERTICAL
         header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(button("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) })
         header.addView(powerButton)
         body = LinearLayout(this)
         body.orientation = LinearLayout.VERTICAL
@@ -134,7 +131,6 @@ class MainActivity : Activity() {
         info = TextView(this)
         info.setTextColor(MUTED)
         info.setPadding(dp(4), 0, dp(4), dp(8))
-        keysButton = button("Enable volume keys") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         inviteButton = button("Invite") { PttService.instance?.startInvite() }
         renameButton = button("Rename") { askRename() }
         leaveButton = button("Leave") { confirmLeave() }
@@ -146,10 +142,6 @@ class MainActivity : Activity() {
         channelCard.addView(picker)
         channelCard.addView(info)
         channelCard.addView(actions)
-        lockBox = CheckBox(this)
-        lockBox.text = "Talk button on lock screen"
-        lockBox.setTextColor(MUTED)
-        lockBox.setOnClickListener { PttService.instance?.onLockScreen = lockBox.isChecked }
         val membersLabel = TextView(this)
         membersLabel.text = "MEMBERS"
         membersLabel.setTextColor(MUTED)
@@ -173,8 +165,6 @@ class MainActivity : Activity() {
         talkParams.topMargin = dp(20)
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
         body.addView(channelCard)
-        body.addView(keysButton)
-        body.addView(lockBox)
         body.addView(membersLabel)
         body.addView(listCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         body.addView(talkButton, talkParams)
@@ -210,7 +200,6 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
-        keysButton.visibility = if (keysEnabled()) View.GONE else View.VISIBLE
         val service = PttService.instance
         powerButton.text = if (service == null) "Connect" else "Disconnect"
         body.visibility = if (service == null) View.INVISIBLE else View.VISIBLE
@@ -226,7 +215,6 @@ class MainActivity : Activity() {
         if (picker.selectedItemPosition != currentItem(service)) {
             picker.setSelection(currentItem(service), false)
         }
-        lockBox.isChecked = service.onLockScreen
         val inSaved = service.mode == Link.NET
         inviteButton.visibility = if (inSaved) View.VISIBLE else View.GONE
         leaveButton.visibility = inviteButton.visibility
@@ -258,10 +246,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun keysEnabled(): Boolean {
-        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
-        return enabled.contains(packageName + "/")
-    }
     // endregion screen
 
     // region input
