@@ -15,7 +15,7 @@ Away from WiFi, phones talk directly to each other over mobile data, peer to pee
 - **Low data:** voice is sent only while talking (8 kHz, about 70 kbit/s). When quiet, a tiny keepalive every 25 s.
 - **Runs in the background** as a foreground service with a notification.
 - **Minimal screen:** channel picker, push to talk button, and members sorted by last talker.
-  A green dot shows who is talking now.
+  A green dot shows who is talking now. Tap a member to mute or unmute them on your phone.
 - **Updates over the air:** on launch the app checks the latest GitHub release and offers to install it.
 - **No memory:** no accounts, no history, no saved users. A member exists only while online.
 
@@ -35,6 +35,7 @@ so the system does not stop it in the background.
 |---|---|
 | Talk from the app | Hold **PUSH TO TALK** |
 | Talk from any app | Press volume down, then within 0.8 s press and hold volume up |
+| Mute a member | Tap them in the list (red dot); tap again to unmute. Forgotten on channel change or restart |
 | Lower the volume | Press volume down as usual; it applies after 0.8 s |
 | Raise the volume | Press volume up as usual |
 | Internet channel | Pick **Internet channel**, type a channel name, press Go. Use the same name on every phone |

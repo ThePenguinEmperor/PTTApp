@@ -61,6 +61,7 @@ class PttService : Service() {
     private var link: Link? = null
     private var rendezvous: Rendezvous? = null
     private var lastHello = 0L
+    private val muted = HashSet<Int>()
 
     // region lifecycle
     override fun onCreate() {
@@ -102,6 +103,7 @@ class PttService : Service() {
         channel = newChannel
         netName = newName.trim()
         members.clear()
+        synchronized(muted) { muted.clear() }
         members.timeoutMs = if (mode == Link.LAN) LAN_TIMEOUT_MS else NET_TIMEOUT_MS
         link = try {
             Link(mode, { onPacket(it) }, { announce() })
@@ -133,6 +135,19 @@ class PttService : Service() {
             voice.stopTalk()
             changed()
         }
+    }
+
+    /** Mutes or unmutes a member's audio on this phone, for this session only. */
+    fun toggleMute(id: Int) {
+        synchronized(muted) {
+            if (!muted.remove(id)) muted.add(id)
+        }
+        changed()
+    }
+
+    /** True when this phone does not play the member's audio. */
+    fun isMuted(id: Int): Boolean {
+        return synchronized(muted) { id in muted }
     }
 
     private fun disconnect() {
@@ -189,7 +204,7 @@ class PttService : Service() {
             Packet.AUDIO -> {
                 val wasTalking = members.list(now).any { it.id == packet.sender && it.isTalking(now) }
                 members.heard(packet.sender, now)
-                voice.play(packet.sender, packet.body)
+                if (!isMuted(packet.sender)) voice.play(packet.sender, packet.body)
                 if (!wasTalking) changed()
             }
             Packet.BYE -> {

@@ -121,6 +121,7 @@ class MainActivity : Activity() {
         rows = MemberAdapter()
         val list = ListView(this)
         list.adapter = rows
+        list.setOnItemClickListener { _, _, position, _ -> onMemberTap(position) }
         talkButton = Button(this)
         talkButton.text = "PUSH TO TALK"
         talkButton.textSize = 24f
@@ -142,7 +143,7 @@ class MainActivity : Activity() {
         }
         info.text = when (service.mode) {
             Link.NET -> "Internet channel \"" + service.netName + "\". Voice goes phone to phone."
-            else -> "Hold vol-down then vol-up to talk from anywhere."
+            else -> "Vol-down then hold vol-up to talk from anywhere. Tap a member to mute."
         }
         talkButton.setBackgroundColor(if (service.talking) Color.rgb(200, 40, 40) else Color.rgb(60, 60, 60))
         talkButton.setTextColor(Color.WHITE)
@@ -171,6 +172,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun onMemberTap(position: Int) {
+        val service = PttService.instance ?: return
+        val member = rows.getItem(position) ?: return
+        if (member.id != service.myId) {
+            service.toggleMute(member.id)
+        }
+    }
+
     private fun onTalkTouch(event: MotionEvent): Boolean {
         val service = PttService.instance ?: return false
         when (event.action) {
@@ -181,7 +190,7 @@ class MainActivity : Activity() {
     }
     // endregion input
 
-    /** One member row: a green dot while talking, grey otherwise. */
+    /** One member row: a green dot while talking, grey otherwise, red and marked when muted. */
     private inner class MemberAdapter : ArrayAdapter<Member>(this@MainActivity, android.R.layout.simple_list_item_1) {
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
@@ -189,9 +198,14 @@ class MainActivity : Activity() {
             val member = getItem(position) ?: return view
             val dot = GradientDrawable()
             dot.shape = GradientDrawable.OVAL
-            dot.setColor(if (member.isTalking(System.currentTimeMillis())) Color.rgb(40, 200, 60) else Color.GRAY)
+            val muted = PttService.instance?.isMuted(member.id) == true
+            dot.setColor(when {
+                muted -> Color.rgb(200, 40, 40)
+                member.isTalking(System.currentTimeMillis()) -> Color.rgb(40, 200, 60)
+                else -> Color.GRAY
+            })
             dot.setSize(36, 36)
-            view.text = member.name
+            view.text = if (muted) member.name + "  (muted)" else member.name
             view.gravity = Gravity.CENTER_VERTICAL
             view.compoundDrawablePadding = 24
             view.setCompoundDrawablesWithIntrinsicBounds(dot, null, null, null)
