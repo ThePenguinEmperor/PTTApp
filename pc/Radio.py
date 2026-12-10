@@ -37,6 +37,7 @@ class Radio:
         self.channel = 1
         self.net_key = ""
         self.talking = False
+        self.online = False
         self._voice = Voice(self._send_audio)
         self._link = None
         self._rendezvous = None
@@ -49,6 +50,7 @@ class Radio:
         self._disconnect()
         self.mode, self.channel, self.net_key = mode, channel, net_key
         self.invite_until = 0.0
+        self.online = True
         self.members.clear()
         self.members.timeout_s = LAN_TIMEOUT_S if mode == LAN else NET_TIMEOUT_S
         try:
@@ -62,9 +64,16 @@ class Radio:
         self._last_hello = 0.0
         self.tick()
 
+    def go_offline(self):
+        """Leaves the air without quitting: says goodbye, stops talking and forgets the member list."""
+        self.stop_talk()
+        self._disconnect()
+        self.online = False
+        self.members.clear()
+
     def start_talk(self):
-        """Starts transmitting."""
-        if not self.talking:
+        """Starts transmitting; ignored while offline."""
+        if self.online and not self.talking:
             self.talking = True
             self._voice.set_talk(True)
 
@@ -130,6 +139,9 @@ class Radio:
     # region traffic
     def tick(self):
         """Runs every TICK_S: own entry, hello, address refresh and idle audio cleanup."""
+        self._voice.cleanup()
+        if not self.online:
+            return
         now = time.time()
         self.members.seen(self.my_id, self.my_name + " (you)", now)
         if self._link is not None and now - self._last_hello >= (TICK_S if self.mode == LAN else NET_HELLO_S):
@@ -137,7 +149,6 @@ class Radio:
             self._link.refresh()
             self._link.send(self._hello())
         self._send_invite(now)
-        self._voice.cleanup()
 
     def _send_invite(self, now):
         channel = self.current_channel()

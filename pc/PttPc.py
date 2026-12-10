@@ -1,9 +1,10 @@
 """
 PTT for Windows, the companion of the Android app. Start with Run.bat, or: pythonw PttPc.py
-Hold the push to talk button, or the talk key (F8 by default) from any app.
+Hold the push to talk button, or the talk key (F8 by default) from any app. Closing the window hides it in the tray.
 """
 
 import time
+import queue
 import ctypes
 import tkinter as tk
 from tkinter import ttk
@@ -11,6 +12,7 @@ from tkinter import messagebox
 from tkinter import simpledialog
 
 from Link import LAN, NET
+from Tray import Tray
 from Radio import Radio, TICK_S
 
 POLL_MS = 50
@@ -31,9 +33,11 @@ class PttWindow:
         self._choosing_key = False
         self._asking = False
         self._rows = []
+        self._tray_commands = queue.Queue()
         self._build()
         self._fill_choices()
-        root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.tray = Tray("PTT", self._tray_menu, self._tray_commands.put)
+        root.protocol("WM_DELETE_WINDOW", self.root.withdraw)
         root.after(POLL_MS, self._poll)
         root.after(int(TICK_S * 1000), self._tick)
 
@@ -57,6 +61,8 @@ class PttWindow:
         self.key_label = ttk.Label(keys)
         self.key_label.pack(side="left")
         ttk.Button(keys, text="Change key", command=self._on_change_key).pack(side="right")
+        self.online_button = ttk.Button(keys, width=11, command=self._on_online)
+        self.online_button.pack(side="right", padx=4)
         self.status = ttk.Label(self.root, padding=(8, 0))
         self.status.pack(fill="x")
         self.list = tk.Canvas(self.root, highlightthickness=0, bg="white")
@@ -90,7 +96,8 @@ class PttWindow:
             self.list.create_text(28, y, text=label, anchor="w", fill="#c0392b" if member["muted"] else "black", font=("Segoe UI", 11))
         where = self._where()
         inviting = " - inviting nearby" if time.time() < self.radio.invite_until else ""
-        self.status["text"] = where + " - " + str(len(self._rows)) + " online" + inviting
+        self.status["text"] = where + " - " + str(len(self._rows)) + " online" + inviting if self.radio.online else "Offline - press Connect"
+        self.online_button["text"] = "Disconnect" if self.radio.online else "Connect"
         self.talk_button["bg"] = "#e74c3c" if self.radio.talking else "#2d6cdf"
         self.talk_button["text"] = "TALKING" if self.radio.talking else "PUSH TO TALK"
 
@@ -104,6 +111,13 @@ class PttWindow:
     # endregion layout
 
     # region events
+    def _on_online(self):
+        """Disconnects, or connects again to the channel shown in the picker."""
+        if self.radio.online:
+            self.radio.go_offline()
+        else:
+            self._on_choice()
+
     def _on_choice(self):
         index = self.choice.current()
         if index < len(WIFI_CHOICES):
@@ -156,6 +170,8 @@ class PttWindow:
             self.radio.stop_talk()
 
     def _poll(self):
+        if self._run_tray_commands():
+            return
         self._poll_talk()
         if self.radio.invites and not self._asking:
             self._ask_invite(self.radio.invites.pop(0))
@@ -165,6 +181,7 @@ class PttWindow:
     def _ask_invite(self, channel):
         """Asks about one invite; polling goes on under the dialog, so further invites wait."""
         self._asking = True
+        self.root.deiconify()
         question = channel["from"] + " invites you to the channel " + channel["name"] + ". Join?"
         self.radio.answer(channel, messagebox.askyesno("Invite", question, parent=self.root))
         self._asking = False
@@ -172,10 +189,31 @@ class PttWindow:
 
     def _tick(self):
         self.radio.tick()
+        status = self._where() + " - " + str(len(self._rows)) + " online" if self.radio.online else "Offline"
+        self.tray.set_tip("PTT: " + status)
         self.root.after(int(TICK_S * 1000), self._tick)
 
-    def _on_close(self):
+    def _tray_menu(self):
+        """Tray menu entries; read on the tray thread."""
+        return [("show", "Show"), ("online", "Disconnect" if self.radio.online else "Connect"), ("quit", "Quit")]
+
+    def _run_tray_commands(self):
+        """Runs queued tray menu choices; returns True after Quit."""
+        while not self._tray_commands.empty():
+            command = self._tray_commands.get()
+            if command == "show":
+                self.root.deiconify()
+                self.root.lift()
+            elif command == "online":
+                self._on_online()
+            elif command == "quit":
+                self._quit()
+                return True
+        return False
+
+    def _quit(self):
         self.radio.close()
+        self.tray.close()
         self.root.destroy()
     # endregion events
 

@@ -21,15 +21,18 @@ Use a headset: the PC has no echo cancelling, so speakers would feed back into t
 | Add people | In a private channel, press **Invite**. Phones and PCs on the same WiFi get a Join prompt for 60 s |
 | Join a channel | Answer **Yes** to an invite. It stays saved; pick it anytime, on any network |
 | Leave | **Leave** forgets the channel; a new invite is needed to come back |
+| Go offline | **Disconnect** in the window or the tray menu; **Connect** joins the picked channel again |
+| Hide or quit | Closing the window hides it in the tray. Click the tray icon to show it; right-click, **Quit** to exit |
 | Mute a member | Click them in the list (red, "muted"); click again to unmute. Forgotten on channel change |
 
-The window must stay open (minimized is fine) to listen.
+The app listens while it is in the tray, unless you disconnect.
 
 ## Files
 
 | Part | File |
 |---|---|
 | Window, talk key, member list | `PttPc.py` |
+| Tray icon and menu | `Tray.py` |
 | Channel state, hello timer, invites | `Radio.py` |
 | UDP link, LAN broadcast and peer to peer | `Link.py`, `NetInfo.py` |
 | Wire format, codec, STUN | `Packet.py`, `Ulaw.py`, `Stun.py` |
