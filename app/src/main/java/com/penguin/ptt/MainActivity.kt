@@ -143,10 +143,11 @@ class MainActivity : Activity() {
         }
         info.text = when (service.mode) {
             Link.NET -> "Internet channel \"" + service.netName + "\". Voice goes phone to phone."
-            else -> "Vol-down then hold vol-up to talk from anywhere. Tap a member to mute."
+            else -> "Tap vol-down, then hold vol-up to talk from anywhere. Tap a member to mute."
         }
         talkButton.setBackgroundColor(if (service.talking) Color.rgb(200, 40, 40) else Color.rgb(60, 60, 60))
         talkButton.setTextColor(Color.WHITE)
+        talkButton.text = if (service.talking) "TALKING..." else "PUSH TO TALK"
         rows.clear()
         rows.addAll(service.members.list(System.currentTimeMillis()))
     }

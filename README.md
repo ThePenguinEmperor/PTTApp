@@ -7,7 +7,7 @@ Away from WiFi, phones talk directly to each other over mobile data, peer to pee
 
 ## Features
 
-- **Talk from anywhere:** press volume down, then hold volume up. You transmit while volume up is held.
+- **Talk from anywhere:** tap volume down, then hold volume up. You transmit while volume up is held, and the button shows TALKING.
 - **Full duplex:** talk and listen at the same time, with echo cancelling.
 - **Serverless:** UDP broadcast on the local network. Nothing leaves your WiFi.
 - **Channels 1 to 9** on WiFi; only phones on the same channel hear each other.
@@ -34,7 +34,7 @@ so the system does not stop it in the background.
 | Action | How |
 |---|---|
 | Talk from the app | Hold **PUSH TO TALK** |
-| Talk from any app | Press volume down, then within 0.8 s press and hold volume up |
+| Talk from any app | Tap volume down, then within 0.8 s press and hold volume up |
 | Mute a member | Tap them in the list (red dot); tap again to unmute. Forgotten on channel change or restart |
 | Lower the volume | Press volume down as usual; it applies after 0.8 s |
 | Raise the volume | Press volume up as usual |
