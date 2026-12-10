@@ -37,6 +37,16 @@ class PttService : Service() {
         private const val NOTE_ID = 1
         private const val NOTE_CHANNEL = "ptt"
 
+        /** True unless the user disconnected; kept as a setting. */
+        fun isOnline(context: Context): Boolean {
+            return context.getSharedPreferences("ptt", Context.MODE_PRIVATE).getBoolean("online", true)
+        }
+
+        /** Stores the connect choice. */
+        fun setOnline(context: Context, online: Boolean) {
+            context.getSharedPreferences("ptt", Context.MODE_PRIVATE).edit().putBoolean("online", online).apply()
+        }
+
         /** The running service, or null. */
         @Volatile var instance: PttService? = null
     }
@@ -95,6 +105,7 @@ class PttService : Service() {
         voice.close()
         releaseLocks()
         instance = null
+        onChange?.invoke()
         PttWidget.update(this)
         super.onDestroy()
     }
@@ -140,6 +151,14 @@ class PttService : Service() {
     /** Starts or stops transmitting, for the widget and the lock screen. */
     fun toggleTalk() {
         if (talking) stopTalk() else startTalk()
+    }
+
+    /** Leaves the channel and stops the service until the user connects again from the app. */
+    fun goOffline() {
+        setOnline(this, false)
+        stopTalk()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     /** Short name of where this phone is talking now. */
@@ -395,13 +414,18 @@ class PttService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .setVisibility(if (onLockScreen) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
-            .setActions(*(if (onLockScreen) arrayOf(talkAction()) else emptyArray()))
+            .setActions(*(if (onLockScreen) arrayOf(talkAction(), offAction()) else arrayOf(offAction())))
             .build()
+    }
+
+    private fun offAction(): Notification.Action {
+        val icon = Icon.createWithResource(this, android.R.drawable.ic_lock_power_off)
+        return Notification.Action.Builder(icon, "Disconnect", PttWidget.actionIntent(this, PttWidget.DISCONNECT)).build()
     }
 
     private fun talkAction(): Notification.Action {
         val icon = Icon.createWithResource(this, android.R.drawable.ic_btn_speak_now)
-        return Notification.Action.Builder(icon, if (talking) "Stop talking" else "Talk", PttWidget.toggleIntent(this)).build()
+        return Notification.Action.Builder(icon, if (talking) "Stop talking" else "Talk", PttWidget.actionIntent(this, PttWidget.TOGGLE)).build()
     }
     // endregion system
 }

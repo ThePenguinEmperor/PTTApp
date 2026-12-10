@@ -47,6 +47,7 @@ so the system does not stop it in the background.
 | Add people | In the channel, press **Invite nearby**. Phones on the same WiFi get a Join prompt for 60 s |
 | Rename or leave | **Rename** (this phone only) or **Leave** (needs a new invite to come back) |
 | Widget | Long-press the home screen, Widgets, PTT. Tap TALK to talk, STOP to end |
+| Disconnect | **Disconnect** at the top of the app, or in the notification. Stays off until you press **Connect** |
 | Lock screen | Tick **Talk button on lock screen**; the notification then shows a Talk action |
 
 ## Limits

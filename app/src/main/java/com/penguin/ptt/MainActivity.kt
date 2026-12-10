@@ -48,6 +48,8 @@ class MainActivity : Activity() {
     private lateinit var leaveButton: Button
     private lateinit var renameButton: Button
     private lateinit var lockBox: CheckBox
+    private lateinit var powerButton: Button
+    private lateinit var body: LinearLayout
     private lateinit var talkButton: Button
     private lateinit var rows: ArrayAdapter<Member>
     private var saved: List<Channel> = emptyList()
@@ -62,10 +64,10 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) {
             needed.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startService()
-        } else {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(needed.toTypedArray(), 1)
+        } else if (PttService.isOnline(this)) {
+            startService()
         }
     }
 
@@ -97,6 +99,7 @@ class MainActivity : Activity() {
     }
 
     private fun startService() {
+        PttService.setOnline(this, true)
         startForegroundService(Intent(this, PttService::class.java))
         talkButton.postDelayed({ onResume() }, 300)
     }
@@ -113,6 +116,13 @@ class MainActivity : Activity() {
         title.textSize = 26f
         title.setTextColor(Color.WHITE)
         title.typeface = Typeface.DEFAULT_BOLD
+        powerButton = button("Disconnect") { onPower() }
+        val header = LinearLayout(this)
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(powerButton)
+        body = LinearLayout(this)
+        body.orientation = LinearLayout.VERTICAL
         picker = Spinner(this)
         picker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -161,13 +171,14 @@ class MainActivity : Activity() {
         val talkParams = LinearLayout.LayoutParams(dp(200), dp(200))
         talkParams.gravity = Gravity.CENTER_HORIZONTAL
         talkParams.topMargin = dp(20)
-        root.addView(title, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(16) })
-        root.addView(channelCard)
-        root.addView(keysButton)
-        root.addView(lockBox)
-        root.addView(membersLabel)
-        root.addView(listCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        root.addView(talkButton, talkParams)
+        root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        body.addView(channelCard)
+        body.addView(keysButton)
+        body.addView(lockBox)
+        body.addView(membersLabel)
+        body.addView(listCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        body.addView(talkButton, talkParams)
+        root.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
     }
 
@@ -200,7 +211,12 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         keysButton.visibility = if (keysEnabled()) View.GONE else View.VISIBLE
-        val service = PttService.instance ?: return
+        val service = PttService.instance
+        powerButton.text = if (service == null) "Connect" else "Disconnect"
+        body.visibility = if (service == null) View.INVISIBLE else View.VISIBLE
+        if (service == null) {
+            return
+        }
         val channels = service.channels()
         if (channels != saved) {
             saved = channels
@@ -301,6 +317,15 @@ class MainActivity : Activity() {
             .setPositiveButton("Leave") { _, _ -> service.leave() }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun onPower() {
+        val service = PttService.instance
+        if (service != null) {
+            service.goOffline()
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startService()
+        }
     }
 
     private fun onMemberTap(position: Int) {
