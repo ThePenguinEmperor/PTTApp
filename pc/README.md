@@ -4,10 +4,14 @@ Companion PC app for the Android PTT app. Same channels, same wire format; phone
 
 ## Run
 
-1. Install Python 3.10 or later from python.org (tick "Add to PATH"). No other packages are needed.
-2. Double-click `MakeShortcut.bat` once; it puts a **PTT** icon on the desktop. Start the app from that icon
-   (or with `Run.bat`, or `pythonw PttPc.py`).
-3. When Windows Firewall asks, allow Python on **private networks**. Without it, nothing is heard.
+The app is a single `dist\PTT.exe` with a pywebview window built on [jinker](https://github.com/ThePenguinEmperor/JsTk).
+
+1. To build it, install Python 3.10 or later (tick "Add to PATH"), then double-click `Build.bat`.
+   It installs pywebview and PyInstaller, builds `dist\PTT.exe` and puts a **PTT** icon on the desktop.
+2. Start PTT from the desktop icon. `PTT.exe` can be copied to any Windows 10 or 11 PC; it needs nothing installed.
+3. When Windows Firewall asks, allow PTT on **private networks**. Without it, nothing is heard.
+
+From source: `pythonw PttPc.py` (needs `pip install pywebview`).
 
 Use a headset: the PC has no echo cancelling, so speakers would feed back into the microphone while you talk.
 
@@ -32,7 +36,10 @@ The app listens while it is in the tray, unless you disconnect.
 
 | Part | File |
 |---|---|
-| Window, talk key, member list | `PttPc.py` |
+| App, page bridge, talk key | `PttPc.py` |
+| Page (jinker layout, prompts) | `web/index.html`, `web/js/PttPage.js`, `web/css/PttStyles.css` |
+| jinker library (copy of JsTk `web/js`) | `web/jinker/` |
+| Build, icon, shortcut | `Build.ps1`, `tools/MakeIcon.py`, `MakeShortcut.ps1` |
 | Tray icon and menu | `Tray.py` |
 | Channel state, hello timer, invites | `Radio.py` |
 | UDP link, LAN broadcast and peer to peer | `Link.py`, `NetInfo.py` |

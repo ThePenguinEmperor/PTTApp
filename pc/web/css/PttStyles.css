@@ -1,0 +1,119 @@
+/* PTT window styles on top of the jinker dark theme variables. */
+
+/* #region page */
+html, body {
+    /* Dimensions */
+    height: 100%;
+    margin: 0;
+    /* Colors */
+    background: var(--surface, #1e1e1e);
+    color: var(--text_primary, #eee);
+    /* Typography */
+    font-family: var(--font_ui, 'Segoe UI', sans-serif);
+    font-size: 14px;
+}
+
+#ptt_app {
+    /* Dimensions */
+    height: 100vh;
+    padding: 10px;
+    box-sizing: border-box;
+}
+/* #endregion */
+
+/* #region controls */
+.ptt_select, .ptt_small {
+    /* Dimensions */
+    padding: 6px 10px;
+    /* Colors */
+    background: var(--surface_secondary, #2a2a2a);
+    color: var(--text_primary, #eee);
+    /* Borders */
+    border: 1px solid var(--border_light, #444);
+    border-radius: var(--radius, 6px);
+    /* Typography */
+    font-size: 13px;
+}
+
+.ptt_small {
+    /* Effects */
+    cursor: pointer;
+}
+
+.ptt_talk {
+    /* Dimensions */
+    height: 110px;
+    /* Colors */
+    background: #2d6cdf;
+    color: #fff;
+    /* Borders */
+    border: none;
+    border-radius: 14px;
+    /* Typography */
+    font-size: 22px;
+    font-weight: bold;
+    /* Effects */
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.1s;
+}
+
+.ptt_talk.ptt_live {
+    /* Colors */
+    background: #e74c3c;
+}
+
+.ptt_talk:disabled {
+    /* Colors */
+    background: #555;
+}
+
+.ptt_muted_text {
+    /* Colors */
+    color: var(--text_muted, #aaa);
+    /* Typography */
+    font-size: 12px;
+}
+/* #endregion */
+
+/* #region members */
+.ptt_members {
+    /* Layout */
+    overflow-y: auto;
+    /* Colors */
+    background: var(--surface_secondary, #2a2a2a);
+    /* Borders */
+    border-radius: var(--radius, 6px);
+}
+
+.ptt_member {
+    /* Layout */
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    /* Dimensions */
+    padding: 7px 10px;
+    /* Effects */
+    cursor: pointer;
+}
+
+.ptt_member_muted {
+    /* Colors */
+    color: #e57373;
+}
+
+.ptt_dot {
+    /* Dimensions */
+    width: 11px;
+    height: 11px;
+    /* Colors */
+    background: #666;
+    /* Borders */
+    border-radius: 50%;
+}
+
+.ptt_dot_live {
+    /* Colors */
+    background: #2ecc40;
+}
+/* #endregion */

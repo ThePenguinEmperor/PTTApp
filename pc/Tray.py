@@ -13,6 +13,9 @@ _NIM_ADD, _NIM_MODIFY, _NIM_DELETE = 0, 1, 2
 _NIF_MESSAGE, _NIF_ICON, _NIF_TIP = 1, 2, 4
 _TPM_RETURNCMD_NONOTIFY = 0x0180
 _IDI_APPLICATION = 32512
+_IMAGE_ICON = 1
+_LR_LOADFROMFILE = 0x0010
+_SM_CXSMICON = 49
 _LRESULT = ctypes.c_ssize_t
 _WNDPROC = ctypes.WINFUNCTYPE(_LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 _user32 = ctypes.WinDLL("user32")
@@ -22,6 +25,7 @@ _user32.DefWindowProcW.restype = _LRESULT
 _user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 _user32.CreateWindowExW.restype = wintypes.HWND
 _user32.LoadIconW.restype = wintypes.HICON
+_user32.LoadImageW.restype = wintypes.HANDLE
 _user32.CreatePopupMenu.restype = wintypes.HMENU
 _user32.TrackPopupMenu.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, ctypes.c_void_p]
 
@@ -47,12 +51,13 @@ class _NotifyIconData(ctypes.Structure):
 
 class Tray:
     """
-    Tray icon: left click shows the window, right click opens a menu.
+    Tray icon from an .ico file (Windows default icon if missing): left click shows the window, right click opens a menu.
     menu_items() returns (id, label) pairs; on_command(id) runs on the tray thread, so it must only queue work.
     """
 
-    def __init__(self, tip, menu_items, on_command):
+    def __init__(self, tip, icon_path, menu_items, on_command):
         self._tip = tip
+        self._icon_path = icon_path
         self._menu_items = menu_items
         self._on_command = on_command
         self._window = None
@@ -79,7 +84,9 @@ class Tray:
         instance = ctypes.windll.kernel32.GetModuleHandleW(None)
         _user32.RegisterClassW(ctypes.byref(_WndClass(0, self._proc, 0, 0, instance, None, None, None, None, "PttTray")))
         self._window = _user32.CreateWindowExW(0, "PttTray", "PTT", 0, 0, 0, 0, 0, None, None, instance, None)
-        icon = _user32.LoadIconW(None, ctypes.c_void_p(_IDI_APPLICATION))
+        size = _user32.GetSystemMetrics(_SM_CXSMICON)
+        icon = _user32.LoadImageW(None, self._icon_path, _IMAGE_ICON, size, size, _LR_LOADFROMFILE)
+        icon = icon or _user32.LoadIconW(None, ctypes.c_void_p(_IDI_APPLICATION))
         self._data = _NotifyIconData(ctypes.sizeof(_NotifyIconData), self._window, 1, _NIF_MESSAGE | _NIF_ICON | _NIF_TIP, _WM_TRAY, icon, self._tip[:127])
         _shell32.Shell_NotifyIconW(_NIM_ADD, ctypes.byref(self._data))
         message = wintypes.MSG()

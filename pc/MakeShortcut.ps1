@@ -1,12 +1,17 @@
-# Creates a PTT shortcut on the desktop that starts the PC app without a console window.
-$pythonw = (Get-Command pythonw.exe -ErrorAction Stop).Source
+# Creates a PTT shortcut on the desktop: to dist\PTT.exe when built, otherwise to the source with pythonw.
 $link = Join-Path ([Environment]::GetFolderPath("Desktop")) "PTT.lnk"
-$shell = New-Object -ComObject WScript.Shell
-$shortcut = $shell.CreateShortcut($link)
-$shortcut.TargetPath = $pythonw
-$shortcut.Arguments = '"' + (Join-Path $PSScriptRoot "PttPc.py") + '"'
-$shortcut.WorkingDirectory = $PSScriptRoot
-$shortcut.IconLocation = "$env:SystemRoot\System32\SndVol.exe,0"
+$exe = Join-Path $PSScriptRoot "dist\PTT.exe"
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+if (Test-Path $exe) {
+    $shortcut.TargetPath = $exe
+    $shortcut.Arguments = ""
+    $shortcut.WorkingDirectory = Split-Path $exe
+} else {
+    $shortcut.TargetPath = (Get-Command pythonw.exe -ErrorAction Stop).Source
+    $shortcut.Arguments = '"' + (Join-Path $PSScriptRoot "PttPc.py") + '"'
+    $shortcut.WorkingDirectory = $PSScriptRoot
+}
+$shortcut.IconLocation = (Join-Path $PSScriptRoot "Ptt.ico") + ",0"
 $shortcut.Description = "Push to talk"
 $shortcut.Save()
-Write-Output ("Shortcut created: " + $link)
+Write-Output ("Shortcut created: " + $link + " -> " + $shortcut.TargetPath)
