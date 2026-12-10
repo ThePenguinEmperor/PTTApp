@@ -1,0 +1,177 @@
+"""
+Serverless UDP transport, same as the Android app.
+A LAN socket on PORT always runs, so LAN invites arrive in either mode.
+LAN: broadcast to every local subnet. NET: direct peer to peer from a second, dual stack socket.
+All sends run on one worker thread, so callers may be on the UI thread.
+"""
+
+import queue
+import socket
+import threading
+
+import Log
+import Stun
+import NetInfo
+from Packet import Packet
+
+LAN = 0
+NET = 1
+PORT = 40000
+
+
+class Link:
+    """UDP link for one channel; NET peers are reached at the candidate address they answer from."""
+
+    def __init__(self, mode, on_packet, on_public):
+        self.mode = mode
+        self.public_address = ""
+        self._on_packet = on_packet
+        self._on_public = on_public
+        self._peers = {}
+        self._broadcasts = []
+        self._lock = threading.Lock()
+        self._tasks = queue.Queue()
+        self._running = True
+        self._lan_socket = self._open_lan_socket()
+        self._socket = self._lan_socket if mode == LAN else self._open_net_socket()
+        self.refresh()
+        threading.Thread(target=self._work_loop, daemon=True).start()
+        for sock in {self._lan_socket, self._socket}:
+            threading.Thread(target=self._receive_loop, args=(sock,), daemon=True).start()
+
+    # region sending
+    def send(self, packet):
+        """Queues a packet for every member of the channel."""
+        data = packet.encode()
+        self._tasks.put(lambda: [self._send_to(data, t) for t in self._targets()])
+
+    def broadcast(self, packet):
+        """Queues a packet as a broadcast on every local subnet, in either mode."""
+        data = packet.encode()
+        self._tasks.put(lambda: [self._send_to(data, t, self._lan_socket) for t in self._broadcasts])
+
+    def refresh(self):
+        """Re-reads broadcast addresses; in NET mode also asks STUN for the public address again."""
+        self._tasks.put(self._refresh_now)
+
+    def add_peer(self, peer_id, candidates, hello):
+        """Adds or updates a NET peer and punches toward it; candidates are "host port" pairs joined by commas."""
+        data = hello.encode()
+        self._tasks.put(lambda: self._add_peer_now(peer_id, candidates, data))
+
+    def remove_peer(self, peer_id):
+        """Forgets a NET peer."""
+        with self._lock:
+            self._peers.pop(peer_id, None)
+
+    def candidates(self):
+        """This PC's NET candidates: public address, local IPv4 and global IPv6, as for add_peer."""
+        port = str(self._socket.getsockname()[1])
+        local = [a for a, b in NetInfo.ipv4_addresses()] + NetInfo.ipv6_addresses()
+        found = ([self.public_address] if self.public_address else []) + [a + " " + port for a in local]
+        return ",".join(found)
+
+    def close(self):
+        """Stops after queued sends finish and frees the port."""
+        self._running = False
+        self._tasks.put(self._socket.close)
+        self._tasks.put(self._lan_socket.close)
+        self._tasks.put(None)
+    # endregion sending
+
+    # region worker
+    def _open_lan_socket(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind(("", PORT))
+        return sock
+
+    def _open_net_socket(self):
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        sock.bind(("::", 0))
+        return sock
+
+    def _targets(self):
+        if self.mode == LAN:
+            return self._broadcasts
+        with self._lock:
+            return [t for peer in self._peers.values() for t in ([peer["confirmed"]] if peer["confirmed"] else peer["candidates"])]
+
+    def _refresh_now(self):
+        self._broadcasts = [(b, PORT) for a, b in NetInfo.ipv4_addresses()]
+        if self.mode == LAN:
+            return
+        target = self._resolve(Stun.HOST, Stun.PORT, socket.AF_INET)
+        if target is not None:
+            self._send_to(Stun.request(), target)
+
+    def _add_peer_now(self, peer_id, candidates, data):
+        found = []
+        for pair in candidates.split(","):
+            parts = pair.strip().split(" ")
+            target = self._resolve(parts[0], int(parts[1])) if len(parts) == 2 and parts[1].isdigit() else None
+            if target is not None:
+                found.append(target)
+        with self._lock:
+            old = self._peers.get(peer_id)
+            self._peers[peer_id] = {"candidates": found, "confirmed": old["confirmed"] if old else None}
+        for target in found:
+            self._send_to(data, target)
+
+    def _resolve(self, host, port, family=socket.AF_UNSPEC):
+        """Returns a socket address for this socket's family; IPv4 becomes IPv4-mapped on the NET socket."""
+        family = socket.AF_INET if self.mode == LAN else family
+        try:
+            info = socket.getaddrinfo(host, port, family, socket.SOCK_DGRAM)[0]
+        except OSError as e:
+            Log.error("resolve " + host, e)
+            return None
+        if self.mode == NET and info[0] == socket.AF_INET:
+            return ("::ffff:" + info[4][0], port, 0, 0)
+        return info[4]
+
+    def _send_to(self, data, target, sock=None):
+        try:
+            (sock or self._socket).sendto(data, target)
+        except OSError as e:
+            Log.error("send", e)
+
+    def _work_loop(self):
+        while True:
+            task = self._tasks.get()
+            if task is None:
+                return
+            task()
+    # endregion worker
+
+    # region receiving
+    def _receive_loop(self, sock):
+        """ConnectionResetError is Windows reporting an ICMP unreachable for an earlier send; it is skipped."""
+        while self._running:
+            try:
+                data, source = sock.recvfrom(2048)
+            except ConnectionResetError:
+                continue
+            except OSError as e:
+                if self._running:
+                    Log.error("receive", e)
+                return
+            if self.mode == NET and Stun.is_response(data):
+                self._on_stun(Stun.parse(data))
+                continue
+            packet = Packet.decode(data)
+            if packet is None:
+                continue
+            if self.mode == NET and sock is self._socket:
+                with self._lock:
+                    if packet.sender in self._peers:
+                        self._peers[packet.sender]["confirmed"] = source
+            self._on_packet(packet)
+
+    def _on_stun(self, address):
+        if address is not None and address != self.public_address:
+            self.public_address = address
+            self._on_public(address)
+    # endregion receiving

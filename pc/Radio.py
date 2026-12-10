@@ -1,0 +1,205 @@
+"""
+Channel state for the PC app, mirroring the Android PttService: link, voice, members, invites and the hello timer.
+WiFi channels 1 to 9 use LAN broadcast; saved channels go peer to peer over the internet, keyed by their secret.
+"""
+
+import time
+import random
+import socket
+
+import Log
+import Packet
+import Channels
+from Link import Link, LAN, NET
+from Voice import Voice
+from Members import Members
+from Rendezvous import Rendezvous
+
+TICK_S = 1.0
+NET_HELLO_S = 25.0
+LAN_TIMEOUT_S = 6.0
+NET_TIMEOUT_S = 60.0
+INVITE_S = 60.0
+
+
+class Radio:
+    """One live channel at a time; the screen polls its fields."""
+
+    def __init__(self):
+        self.members = Members()
+        self.my_id = random.randint(-2 ** 31, 2 ** 31 - 1)
+        self.my_name = socket.gethostname()
+        self.channels = Channels.load()
+        self.invites = []
+        self.invite_until = 0.0
+        self._declined = set()
+        self.mode = LAN
+        self.channel = 1
+        self.net_key = ""
+        self.talking = False
+        self._voice = Voice(self._send_audio)
+        self._link = None
+        self._rendezvous = None
+        self._last_hello = 0.0
+        self.connect(LAN, 1, "")
+
+    # region controls
+    def connect(self, mode, channel, net_key):
+        """Switches to WiFi channel 1 to 9 (LAN) or to a saved channel by key (NET)."""
+        self._disconnect()
+        self.mode, self.channel, self.net_key = mode, channel, net_key
+        self.invite_until = 0.0
+        self.members.clear()
+        self.members.timeout_s = LAN_TIMEOUT_S if mode == LAN else NET_TIMEOUT_S
+        try:
+            self._link = Link(mode, self._on_packet, lambda address: self._announce())
+        except OSError as e:
+            Log.error("link", e)
+            self._link = None
+        if mode == NET:
+            self._rendezvous = Rendezvous(net_key, self._on_announce)
+            self._announce()
+        self._last_hello = 0.0
+        self.tick()
+
+    def start_talk(self):
+        """Starts transmitting."""
+        if not self.talking:
+            self.talking = True
+            self._voice.set_talk(True)
+
+    def stop_talk(self):
+        """Stops transmitting."""
+        if self.talking:
+            self.talking = False
+            self._voice.set_talk(False)
+
+    def create_channel(self, name):
+        """Saves a new channel and joins it; returns it, or None for an empty name."""
+        channel = Channels.create(name)
+        if not channel["name"]:
+            return None
+        self._save(channel)
+        self.connect(NET, 0, channel["key"])
+        return channel
+
+    def invite(self):
+        """Offers the current saved channel to everyone on this WiFi, once a tick for INVITE_S."""
+        self.invite_until = time.time() + INVITE_S
+        self.tick()
+
+    def answer(self, channel, accept):
+        """Answers an invite; accepting saves and joins the channel, declining ignores it for this session."""
+        if not accept:
+            self._declined.add(channel["key"])
+            return
+        self._save({"key": channel["key"], "name": channel["name"]})
+        self.connect(NET, 0, channel["key"])
+
+    def leave(self):
+        """Forgets the current saved channel and returns to WiFi channel 1."""
+        self.channels = [c for c in self.channels if c["key"] != self.net_key]
+        Channels.save(self.channels)
+        self.connect(LAN, 1, "")
+
+    def current_channel(self):
+        """The saved channel in use, or None on a WiFi channel."""
+        found = [c for c in self.channels if c["key"] == self.net_key] if self.mode == NET else []
+        return found[0] if found else None
+
+    def close(self):
+        """Says goodbye and frees the network and audio."""
+        self._disconnect()
+        self._voice.close()
+
+    def _save(self, channel):
+        if all(c["key"] != channel["key"] for c in self.channels):
+            self.channels.append(channel)
+            Channels.save(self.channels)
+
+    def _disconnect(self):
+        if self._link is not None:
+            self._link.send(Packet.Packet(Packet.BYE, self._channel_byte(), self.my_id))
+            self._link.close()
+        if self._rendezvous is not None:
+            self._rendezvous.close()
+        self._link = None
+        self._rendezvous = None
+    # endregion controls
+
+    # region traffic
+    def tick(self):
+        """Runs every TICK_S: own entry, hello, address refresh and idle audio cleanup."""
+        now = time.time()
+        self.members.seen(self.my_id, self.my_name + " (you)", now)
+        if self._link is not None and now - self._last_hello >= (TICK_S if self.mode == LAN else NET_HELLO_S):
+            self._last_hello = now
+            self._link.refresh()
+            self._link.send(self._hello())
+        self._send_invite(now)
+        self._voice.cleanup()
+
+    def _send_invite(self, now):
+        channel = self.current_channel()
+        if channel is not None and self._link is not None and now < self.invite_until:
+            body = channel["key"] + "|" + channel["name"] + "|" + self.my_name
+            self._link.broadcast(Packet.Packet(Packet.INVITE, 0, self.my_id, body.encode("utf-8")))
+
+    def _channel_byte(self):
+        return self.channel if self.mode == LAN else 0
+
+    def _hello(self):
+        return Packet.Packet(Packet.HELLO, self._channel_byte(), self.my_id, self.my_name.encode("utf-8"))
+
+    def _announce(self):
+        if self._link is not None and self._rendezvous is not None:
+            self._rendezvous.publish(str(self.my_id) + "|" + self._link.candidates() + "|" + self.my_name)
+
+    def _on_announce(self, text):
+        parts = text.split("|", 2)
+        if len(parts) < 3 or not parts[0].lstrip("-").isdigit() or int(parts[0]) == self.my_id:
+            return
+        member_id = int(parts[0])
+        now = time.time()
+        is_new = all(m["id"] != member_id for m in self.members.list(now))
+        self.members.seen(member_id, parts[2], now)
+        if self._link is not None:
+            self._link.add_peer(member_id, parts[1], self._hello())
+        if is_new:
+            self._announce()
+
+    def _send_audio(self, frame):
+        self.members.heard(self.my_id, time.time())
+        if self._link is not None:
+            self._link.send(Packet.Packet(Packet.AUDIO, self._channel_byte(), self.my_id, frame))
+
+    def _on_packet(self, packet):
+        if packet.sender == self.my_id:
+            return
+        if packet.kind == Packet.INVITE:
+            self._on_invite(packet.body.decode("utf-8", "replace"))
+            return
+        if packet.channel != self._channel_byte():
+            return
+        now = time.time()
+        if packet.kind == Packet.HELLO:
+            self.members.seen(packet.sender, packet.body.decode("utf-8", "replace"), now)
+        elif packet.kind == Packet.AUDIO:
+            self.members.heard(packet.sender, now)
+            if not self.members.is_muted(packet.sender):
+                self._voice.play(packet.sender, packet.body)
+        elif packet.kind == Packet.BYE:
+            self.members.remove(packet.sender)
+            if self._link is not None:
+                self._link.remove_peer(packet.sender)
+
+    def _on_invite(self, body):
+        """Queues an invite for the screen unless the channel is saved, already offered or declined."""
+        parts = body.split("|", 2)
+        channel = Channels.decode(parts[0] + "|" + parts[1]) if len(parts) == 3 else None
+        known = [c["key"] for c in self.channels + self.invites] + list(self._declined)
+        if channel is None or channel["key"] in known:
+            return
+        channel["from"] = parts[2]
+        self.invites.append(channel)
+    # endregion traffic
