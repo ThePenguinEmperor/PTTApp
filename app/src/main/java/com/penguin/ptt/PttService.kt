@@ -23,7 +23,7 @@ import kotlin.random.Random
 /**
  * Foreground service that keeps the channel alive in the background:
  * network link, voice, member table and the hello timer.
- * Internet channels send a hello only every 25 s, to keep NAT open with little data.
+ * Private channels send a hello only every 25 s, to keep NAT open with little data.
  * Nothing is saved; a restart starts clean on channel 1.
  */
 class PttService : Service() {

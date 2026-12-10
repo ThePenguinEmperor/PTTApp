@@ -16,8 +16,8 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * Address exchange through the free public ntfy.sh service; no voice passes through it.
- * Phones of one internet channel post short announcements to a topic hashed from the channel name,
- * encrypted with AES-GCM under a key also derived from the name, so ntfy.sh cannot read them.
+ * Phones of one private channel post short announcements to a topic hashed from the channel key,
+ * encrypted with AES-GCM under a key also derived from it, so ntfy.sh cannot read them.
  */
 class Rendezvous(channelName: String, private val onMessage: (String) -> Unit) {
 
