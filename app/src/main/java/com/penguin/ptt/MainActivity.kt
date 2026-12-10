@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildScreen()
+        Updater(this).check()
         val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 33) {
             needed.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -60,6 +61,13 @@ class MainActivity : Activity() {
             startService()
         } else {
             info.text = "Microphone permission is needed to talk."
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Updater.ACTION) {
+            Updater.onStatus(this, intent)
         }
     }
 

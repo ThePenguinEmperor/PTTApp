@@ -16,6 +16,7 @@ Away from WiFi, phones talk directly to each other over mobile data, peer to pee
 - **Runs in the background** as a foreground service with a notification.
 - **Minimal screen:** channel picker, push to talk button, and members sorted by last talker.
   A green dot shows who is talking now.
+- **Updates over the air:** on launch the app checks the latest GitHub release and offers to install it.
 - **No memory:** no accounts, no history, no saved users. A member exists only while online.
 
 ## Setup
@@ -59,6 +60,7 @@ so the system does not stop it in the background.
 | Microphone, playback and voice codec | `Voice.kt`, `Ulaw.kt` |
 | Live member list | `Members.kt` |
 | Volume key gesture | `VolumeGesture.kt`, `KeyService.kt` |
+| Over the air updates | `Updater.kt`, `tools/release.sh` |
 
 On WiFi, each phone broadcasts a HELLO with its name every second on UDP port 40000,
 AUDIO frames of 40 ms while talking, and BYE when it leaves. A member drops out after 6 s of silence.
@@ -74,7 +76,8 @@ A HELLO every 25 s keeps the path open; a member drops out after 60 s of silence
 - WiFi channels never leave the local network.
 - Internet channels contact `stun.l.google.com` (to learn the public address) and `ntfy.sh`
   (to exchange addresses). Announcements are encrypted (AES-GCM) with a key made from the channel name,
-  so ntfy.sh sees only the phone's IP address, a hashed topic and unreadable text. Caching is off. Anyone who knows the channel name can join it, so pick an unusual name.
+  so ntfy.sh sees only the phone's IP address, a hashed topic and unreadable text. Caching is off.
+- On launch the app asks `api.github.com` for the latest release, and downloads the APK only when newer. Anyone who knows the channel name can join it, so pick an unusual name.
 
 ## Building
 
@@ -86,6 +89,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Unit tests: `./gradlew testDebugUnitTest`.
+
+To release an update: bump `versionCode` and `versionName` in `app/build.gradle.kts`, then run
+`sh tools/release.sh`. It builds the APK and creates GitHub release `v<versionName>`.
+Phones see it on their next launch. Android asks once to allow installs from PTT, then to confirm each update.
+Every release must be signed with the same key as the installed app.
 
 Requires Android 8.0 (API 26) or later.
 
