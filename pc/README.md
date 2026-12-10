@@ -5,7 +5,8 @@ Companion PC app for the Android PTT app. Same channels, same wire format; phone
 ## Run
 
 1. Install Python 3.10 or later from python.org (tick "Add to PATH"). No other packages are needed.
-2. Double-click `Run.bat` (or run `pythonw PttPc.py`).
+2. Double-click `MakeShortcut.bat` once; it puts a **PTT** icon on the desktop. Start the app from that icon
+   (or with `Run.bat`, or `pythonw PttPc.py`).
 3. When Windows Firewall asks, allow Python on **private networks**. Without it, nothing is heard.
 
 Use a headset: the PC has no echo cancelling, so speakers would feed back into the microphone while you talk.
