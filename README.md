@@ -3,21 +3,26 @@
 Push to talk for Android, like an old walkie-talkie, with no server and no account.
 
 Phones on the same WiFi hear each other at once. Everyone can talk and listen at the same time.
-Away from WiFi, phones talk directly to each other over mobile data, peer to peer.
+Private channels also work over mobile data, directly phone to phone.
 
 ## Features
 
 - **Talk from anywhere:** tap volume down, then hold volume up. You transmit while volume up is held, and the button shows TALKING.
 - **Full duplex:** talk and listen at the same time, with echo cancelling.
 - **Serverless:** UDP broadcast on the local network. Nothing leaves your WiFi.
-- **Channels 1 to 9** on WiFi; only phones on the same channel hear each other.
-- **Internet channel:** type the same channel name on every phone. Voice goes directly phone to phone.
+- **Open WiFi channels 1 to 9:** anyone on the same WiFi and channel hears each other.
+- **Private channels:** create one with a name, then invite people who are on the same WiFi as you.
+  Once invited, a channel stays on the phone: join or leave it anytime, on WiFi or mobile data.
+  Voice goes directly phone to phone. Rename a channel locally to avoid confusion.
+- **Home screen widget (2x1):** shows the current channel; tap TALK to start, tap STOP to end.
+- **Lock screen button (optional):** a Talk action in the notification, switched on in the app.
 - **Low data:** voice is sent only while talking (8 kHz, about 70 kbit/s). When quiet, a tiny keepalive every 25 s.
 - **Runs in the background** as a foreground service with a notification.
 - **Minimal screen:** channel picker, push to talk button, and members sorted by last talker.
   A green dot shows who is talking now. Tap a member to mute or unmute them on your phone.
 - **Updates over the air:** on launch the app checks the latest GitHub release and offers to install it.
-- **No memory:** no accounts, no history, no saved users. A member exists only while online.
+- **No memory of people:** no accounts, no history, no saved users. A member exists only while online.
+  Only your private channels (name and key) are saved.
 
 ## Setup
 
@@ -38,12 +43,17 @@ so the system does not stop it in the background.
 | Mute a member | Tap them in the list (red dot); tap again to unmute. Forgotten on channel change or restart |
 | Lower the volume | Press volume down as usual; it applies after 0.8 s |
 | Raise the volume | Press volume up as usual |
-| Internet channel | Pick **Internet channel**, type a channel name, press Go. Use the same name on every phone |
+| Create a private channel | Pick **+ New channel**, type a name, press Create |
+| Add people | In the channel, press **Invite nearby**. Phones on the same WiFi get a Join prompt for 60 s |
+| Rename or leave | **Rename** (this phone only) or **Leave** (needs a new invite to come back) |
+| Widget | Long-press the home screen, Widgets, PTT. Tap TALK to talk, STOP to end |
+| Lock screen | Tick **Talk button on lock screen**; the notification then shows a Talk action |
 
 ## Limits
 
 - Volume keys work only with the screen on. Android does not pass them to apps while the screen is off.
-- Internet channels need UDP hole punching to succeed. It works on most networks and on IPv6.
+- Widgets cannot sense a held finger, so the widget and lock screen button toggle talking.
+- Private channels over mobile data need UDP hole punching to succeed. It works on most networks and on IPv6.
   Some carriers use strict (symmetric) NAT; two such phones cannot reach each other, and there is no relay.
 - Audio is 8 kHz mu-law, walkie-talkie quality. One minute of talking uses about 0.5 MB.
 - Keeping the WiFi and CPU awake for listening uses more battery than a normal app.
@@ -57,7 +67,9 @@ so the system does not stop it in the background.
 | UDP link: LAN broadcast and direct peer to peer | `Link.kt` |
 | Wire format | `Packet.kt` |
 | Public address discovery | `Stun.kt` |
-| Address exchange for internet channels | `Rendezvous.kt` |
+| Address exchange for private channels | `Rendezvous.kt` |
+| Saved channel and its key | `Channel.kt` |
+| Home screen widget and lock screen toggle | `PttWidget.kt` |
 | Microphone, playback and voice codec | `Voice.kt`, `Ulaw.kt` |
 | Live member list | `Members.kt` |
 | Volume key gesture | `VolumeGesture.kt`, `KeyService.kt` |
@@ -66,7 +78,10 @@ so the system does not stop it in the background.
 On WiFi, each phone broadcasts a HELLO with its name every second on UDP port 40000,
 AUDIO frames of 40 ms while talking, and BYE when it leaves. A member drops out after 6 s of silence.
 
-On an internet channel, each phone learns its public address from a STUN server, then posts a short
+An invite is an INVITE packet broadcast on the local network with the channel key, for 60 s.
+Only phones on the same network receive it, so you can add only people near you.
+
+On a private channel, each phone learns its public address from a STUN server, then posts a short
 encrypted announcement (id, addresses, name) to the free ntfy.sh service. Phones then send UDP straight to each
 other, which opens both NATs (hole punching). Audio never passes through any server.
 A HELLO every 25 s keeps the path open; a member drops out after 60 s of silence.
@@ -75,10 +90,10 @@ A HELLO every 25 s keeps the path open; a member drops out after 60 s of silence
 
 - No accounts, no analytics, nothing stored on the phone.
 - WiFi channels never leave the local network.
-- Internet channels contact `stun.l.google.com` (to learn the public address) and `ntfy.sh`
-  (to exchange addresses). Announcements are encrypted (AES-GCM) with a key made from the channel name,
+- Private channels contact `stun.l.google.com` (to learn the public address) and `ntfy.sh`
+  (to exchange addresses). Announcements are encrypted (AES-GCM) with the channel's random key,
   so ntfy.sh sees only the phone's IP address, a hashed topic and unreadable text. Caching is off.
-- On launch the app asks `api.github.com` for the latest release, and downloads the APK only when newer. Anyone who knows the channel name can join it, so pick an unusual name.
+- On launch the app asks `api.github.com` for the latest release, and downloads the APK only when newer. Only phones that received an invite hold the key.
 
 ## Building
 

@@ -15,7 +15,7 @@
     <application
         android:label="PTT"
         android:icon="@android:drawable/ic_btn_speak_now"
-        android:theme="@android:style/Theme.Material">
+        android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
             android:name=".MainActivity"
@@ -32,6 +32,18 @@
             android:name=".PttService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <receiver
+            android:name=".PttWidget"
+            android:exported="false"
+            android:label="PTT">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info" />
+        </receiver>
 
         <service
             android:name=".KeyService"

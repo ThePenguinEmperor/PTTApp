@@ -45,5 +45,10 @@ class PacketTest {
         bad[1] = 9
         assertNull(Packet.decode(bad, bad.size))
     }
+    @Test
+    fun inviteIsAccepted() {
+        val data = Packet(Packet.INVITE, 0, 3, "k|n|s".toByteArray()).encode()
+        assertEquals(Packet.INVITE, Packet.decode(data, data.size)!!.type)
+    }
     // endregion cases
 }

@@ -17,6 +17,7 @@ import java.util.concurrent.RejectedExecutionException
  * Serverless UDP transport.
  * LAN: broadcast to every local subnet on PORT.
  * NET: direct peer to peer; each peer is reached at the candidate address it answers from.
+ * Both modes listen on PORT, so LAN invites arrive in either mode.
  * All sends run on one worker thread, so callers may be on the main thread.
  */
 class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, private val onPublic: (String) -> Unit) {
@@ -50,7 +51,7 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
     init {
         socket.reuseAddress = true
         socket.broadcast = true
-        socket.bind(InetSocketAddress(if (mode == LAN) PORT else 0))
+        socket.bind(InetSocketAddress(PORT))
         refresh()
         Thread({ receiveLoop() }, "ptt-link").start()
     }
@@ -67,14 +68,19 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
         }
     }
 
-    /** LAN: re-reads broadcast addresses. NET: asks STUN for the public address again. */
+    /** Queues a packet as a broadcast on every local subnet, in either mode. */
+    fun broadcast(packet: Packet) {
+        val data = packet.encode()
+        queue { broadcasts.forEach { sendTo(data, it) } }
+    }
+
+    /** Re-reads broadcast addresses; in NET mode also asks STUN for the public address again. */
     fun refresh() {
         queue {
-            if (mode == LAN) {
-                broadcasts = interfaces().flatMap { it.interfaceAddresses }
-                    .filter { it.address is Inet4Address && it.broadcast != null }
-                    .map { InetSocketAddress(it.broadcast, PORT) }
-            } else {
+            broadcasts = interfaces().flatMap { it.interfaceAddresses }
+                .filter { it.address is Inet4Address && it.broadcast != null }
+                .map { InetSocketAddress(it.broadcast, PORT) }
+            if (mode == NET) {
                 resolve(Stun.HOST, Stun.PORT)?.let { sendTo(Stun.request(), it) }
             }
         }
@@ -160,7 +166,7 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
                 continue
             }
             val packet = Packet.decode(buffer, datagram.length) ?: continue
-            if (mode == NET) {
+            if (mode == NET && packet.type != Packet.INVITE) {
                 synchronized(peers) { peers[packet.sender]?.confirmed = datagram.socketAddress }
             }
             onPacket(packet)

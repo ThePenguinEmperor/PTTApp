@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -32,6 +33,7 @@ class PttService : Service() {
         const val NET_HELLO_MS = 25000L
         const val LAN_TIMEOUT_MS = 6000L
         const val NET_TIMEOUT_MS = 60000L
+        const val INVITE_MS = 60000L
         private const val NOTE_ID = 1
         private const val NOTE_CHANNEL = "ptt"
 
@@ -45,7 +47,11 @@ class PttService : Service() {
         private set
     var channel = 1
         private set
-    var netName = ""
+    var saved: Channel? = null
+        private set
+    var invite: Channel? = null
+        private set
+    var inviteFrom = ""
         private set
     var talking = false
         private set
@@ -62,6 +68,7 @@ class PttService : Service() {
     private var rendezvous: Rendezvous? = null
     private var lastHello = 0L
     private val muted = HashSet<Int>()
+    private var inviteUntil = 0L
 
     // region lifecycle
     override fun onCreate() {
@@ -71,7 +78,7 @@ class PttService : Service() {
         voice = Voice(this) { sendAudio(it) }
         locks = takeLocks()
         startInForeground()
-        connect(Link.LAN, 1, "")
+        connect(Link.LAN, 1, null)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -88,6 +95,7 @@ class PttService : Service() {
         voice.close()
         releaseLocks()
         instance = null
+        PttWidget.update(this)
         super.onDestroy()
     }
     // endregion lifecycle
@@ -95,13 +103,14 @@ class PttService : Service() {
     // region controls
     /**
      * Switches the channel.
-     * @param newMode Link.LAN (WiFi channel 1 to 9) or Link.NET (internet channel by name).
+     * @param newMode Link.LAN (WiFi channel 1 to 9, from newChannel) or Link.NET (newSaved, peer to peer).
      */
-    fun connect(newMode: Int, newChannel: Int, newName: String) {
+    fun connect(newMode: Int, newChannel: Int, newSaved: Channel?) {
         disconnect()
         mode = newMode
         channel = newChannel
-        netName = newName.trim()
+        saved = newSaved
+        inviteUntil = 0L
         members.clear()
         synchronized(muted) { muted.clear() }
         members.timeoutMs = if (mode == Link.LAN) LAN_TIMEOUT_MS else NET_TIMEOUT_MS
@@ -111,8 +120,8 @@ class PttService : Service() {
             Log.e("PttService", "link: " + e.message)
             null
         }
-        if (mode == Link.NET) {
-            rendezvous = Rendezvous(netName) { onAnnounce(it) }
+        if (mode == Link.NET && newSaved != null) {
+            rendezvous = Rendezvous(newSaved.key) { onAnnounce(it) }
             announce()
         }
         lastHello = 0L
@@ -128,6 +137,24 @@ class PttService : Service() {
         }
     }
 
+    /** Starts or stops transmitting, for the widget and the lock screen. */
+    fun toggleTalk() {
+        if (talking) stopTalk() else startTalk()
+    }
+
+    /** Short name of where this phone is talking now. */
+    fun channelLabel(): String {
+        return if (mode == Link.NET) saved?.name ?: "" else "WiFi channel $channel"
+    }
+
+    /** Optional talk button on the lock screen, kept as a setting. */
+    var onLockScreen: Boolean
+        get() = getSharedPreferences("ptt", MODE_PRIVATE).getBoolean("lock_screen", false)
+        set(value) {
+            getSharedPreferences("ptt", MODE_PRIVATE).edit().putBoolean("lock_screen", value).apply()
+            updateNotification()
+        }
+
     /** Stops transmitting. */
     fun stopTalk() {
         if (talking) {
@@ -135,6 +162,76 @@ class PttService : Service() {
             voice.stopTalk()
             changed()
         }
+    }
+
+    /** Saved channels, kept on the phone until left. */
+    fun channels(): List<Channel> {
+        val stored = getSharedPreferences("ptt", MODE_PRIVATE).getStringSet("channels", emptySet()) ?: emptySet()
+        return stored.mapNotNull { Channel.decode(it) }.sortedBy { it.name.lowercase() }
+    }
+
+    /** Creates a channel, saves it and joins it. */
+    fun create(name: String) {
+        val made = Channel.create(name)
+        save(channels() + made)
+        connect(Link.NET, 0, made)
+    }
+
+    /** Forgets the current saved channel and returns to WiFi channel 1. */
+    fun leave() {
+        val current = saved ?: return
+        save(channels().filter { it.key != current.key })
+        connect(Link.LAN, 1, null)
+    }
+
+    /** Renames the current saved channel on this phone only. */
+    fun rename(newName: String) {
+        val current = saved ?: return
+        val renamed = Channel(current.key, newName.trim().replace('|', ' '))
+        if (renamed.name.isEmpty()) {
+            return
+        }
+        save(channels().filter { it.key != current.key } + renamed)
+        saved = renamed
+        changed()
+    }
+
+    /** Broadcasts an invite to the current saved channel on the local network for INVITE_MS. */
+    fun startInvite() {
+        inviteUntil = System.currentTimeMillis() + INVITE_MS
+        onTick()
+    }
+
+    /** True while invites are being broadcast. */
+    fun isInviting(): Boolean {
+        return System.currentTimeMillis() < inviteUntil
+    }
+
+    /** Answers the pending invite; accepting saves and joins the channel. */
+    fun answerInvite(accept: Boolean) {
+        val offered = invite ?: return
+        invite = null
+        if (accept) {
+            save(channels().filter { it.key != offered.key } + offered)
+            connect(Link.NET, 0, offered)
+        }
+        changed()
+    }
+
+    private fun save(list: List<Channel>) {
+        getSharedPreferences("ptt", MODE_PRIVATE).edit().putStringSet("channels", list.map { it.encode() }.toSet()).apply()
+    }
+
+    private fun onInvite(packet: Packet) {
+        val parts = String(packet.body, Charsets.UTF_8).split('|', limit = 3)
+        val offered = if (parts.size == 3) Channel.decode(parts[0] + "|" + parts[1]) else null
+        if (offered == null || invite != null || channels().any { it.key == offered.key }) {
+            return
+        }
+        invite = offered
+        inviteFrom = parts[2]
+        updateNotification()
+        changed()
     }
 
     /** Mutes or unmutes a member's audio on this phone, for this session only. */
@@ -195,7 +292,14 @@ class PttService : Service() {
     }
 
     private fun onPacket(packet: Packet) {
-        if (packet.sender == myId || packet.channel != channelByte()) {
+        if (packet.sender == myId) {
+            return
+        }
+        if (packet.type == Packet.INVITE) {
+            main.post { onInvite(packet) }
+            return
+        }
+        if (packet.channel != channelByte()) {
             return
         }
         val now = System.currentTimeMillis()
@@ -223,6 +327,10 @@ class PttService : Service() {
             link?.refresh()
             link?.send(hello())
         }
+        val current = saved
+        if (current != null && isInviting()) {
+            link?.broadcast(Packet(Packet.INVITE, 0, myId, (current.encode() + "|" + myName).toByteArray(Charsets.UTF_8)))
+        }
         voice.cleanup()
         updateNotification()
         changed()
@@ -231,7 +339,11 @@ class PttService : Service() {
     }
 
     private fun changed() {
-        main.post { onChange?.invoke() }
+        main.post {
+            if (onLockScreen) updateNotification()
+            onChange?.invoke()
+            PttWidget.update(this)
+        }
     }
     // endregion traffic
 
@@ -274,18 +386,22 @@ class PttService : Service() {
 
     private fun buildNotification(): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val where = when (mode) {
-            Link.NET -> "Internet: $netName"
-            else -> "WiFi channel $channel"
-        }
+        val where = channelLabel()
         val count = members.list(System.currentTimeMillis()).size
         return Notification.Builder(this, NOTE_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Push to talk")
-            .setContentText("$where - $count online")
+            .setContentText(invite?.let { "Invite to " + it.name + " from " + inviteFrom + " - open to answer" } ?: "$where - $count online")
             .setContentIntent(open)
             .setOngoing(true)
+            .setVisibility(if (onLockScreen) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
+            .setActions(*(if (onLockScreen) arrayOf(talkAction()) else emptyArray()))
             .build()
+    }
+
+    private fun talkAction(): Notification.Action {
+        val icon = Icon.createWithResource(this, android.R.drawable.ic_btn_speak_now)
+        return Notification.Action.Builder(icon, if (talking) "Stop talking" else "Talk", PttWidget.toggleIntent(this)).build()
     }
     // endregion system
 }

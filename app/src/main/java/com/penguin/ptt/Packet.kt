@@ -4,7 +4,8 @@ import java.nio.ByteBuffer
 
 /**
  * One UDP datagram: a 7 byte header (magic, type, channel, sender id) and a body.
- * The body is the sender name for HELLO, 16 bit PCM for AUDIO and empty for BYE.
+ * The body is the sender name for HELLO, mu-law for AUDIO, empty for BYE,
+ * and "key|channel name|sender name" for INVITE (LAN broadcast only).
  */
 class Packet(val type: Int, val channel: Int, val sender: Int, val body: ByteArray = ByteArray(0)) {
 
@@ -12,6 +13,7 @@ class Packet(val type: Int, val channel: Int, val sender: Int, val body: ByteArr
         const val HELLO = 1
         const val AUDIO = 2
         const val BYE = 3
+        const val INVITE = 4
         const val HEADER = 7
         private const val MAGIC: Byte = 0x50
 
@@ -24,7 +26,7 @@ class Packet(val type: Int, val channel: Int, val sender: Int, val body: ByteArr
             val type = buffer.get().toInt()
             val channel = buffer.get().toInt()
             val sender = buffer.getInt()
-            if (type !in HELLO..BYE) {
+            if (type !in HELLO..INVITE) {
                 return null
             }
             return Packet(type, channel, sender, data.copyOfRange(HEADER, length))
