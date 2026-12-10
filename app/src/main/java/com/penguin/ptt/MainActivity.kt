@@ -52,7 +52,7 @@ class MainActivity : Activity() {
     private lateinit var body: LinearLayout
     private lateinit var talkButton: Button
     private lateinit var rows: ArrayAdapter<Member>
-    private var saved: List<Channel> = emptyList()
+    private var saved: List<Channel>? = null
     private var inviteDialog: AlertDialog? = null
 
     // region lifecycle
@@ -89,7 +89,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         PttService.instance?.onChange = { refresh() }
-        saved = emptyList()
+        saved = null
         refresh()
     }
 
@@ -266,7 +266,7 @@ class MainActivity : Activity() {
 
     // region input
     private fun currentItem(service: PttService): Int {
-        val index = saved.indexOfFirst { it.key == service.saved?.key }
+        val index = saved.orEmpty().indexOfFirst { it.key == service.saved?.key }
         return if (service.mode == Link.NET && index >= 0) WIFI_CHANNELS + index else service.channel - 1
     }
 
@@ -277,7 +277,7 @@ class MainActivity : Activity() {
         }
         when {
             position < WIFI_CHANNELS -> service.connect(Link.LAN, position + 1, null)
-            position < WIFI_CHANNELS + saved.size -> service.connect(Link.NET, 0, saved[position - WIFI_CHANNELS])
+            position < WIFI_CHANNELS + saved.orEmpty().size -> service.connect(Link.NET, 0, saved.orEmpty()[position - WIFI_CHANNELS])
             else -> askNewChannel(service)
         }
     }
