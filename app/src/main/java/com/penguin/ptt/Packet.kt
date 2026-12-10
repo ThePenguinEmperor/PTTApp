@@ -1,0 +1,40 @@
+package com.penguin.ptt
+
+import java.nio.ByteBuffer
+
+/**
+ * One UDP datagram: a 7 byte header (magic, type, channel, sender id) and a body.
+ * The body is the sender name for HELLO, 16 bit PCM for AUDIO and empty for BYE.
+ */
+class Packet(val type: Int, val channel: Int, val sender: Int, val body: ByteArray = ByteArray(0)) {
+
+    companion object {
+        const val HELLO = 1
+        const val AUDIO = 2
+        const val BYE = 3
+        const val HEADER = 7
+        private const val MAGIC: Byte = 0x50
+
+        /** Reads a datagram; returns null when it is not one of ours. */
+        fun decode(data: ByteArray, length: Int): Packet? {
+            if (length < HEADER || data[0] != MAGIC) {
+                return null
+            }
+            val buffer = ByteBuffer.wrap(data, 1, length - 1)
+            val type = buffer.get().toInt()
+            val channel = buffer.get().toInt()
+            val sender = buffer.getInt()
+            if (type !in HELLO..BYE) {
+                return null
+            }
+            return Packet(type, channel, sender, data.copyOfRange(HEADER, length))
+        }
+    }
+
+    /** Writes the datagram bytes. */
+    fun encode(): ByteArray {
+        val buffer = ByteBuffer.allocate(HEADER + body.size)
+        buffer.put(MAGIC).put(type.toByte()).put(channel.toByte()).putInt(sender).put(body)
+        return buffer.array()
+    }
+}
