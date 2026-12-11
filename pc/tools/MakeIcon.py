@@ -1,4 +1,4 @@
-"""Draws the PTT icon (white microphone on a blue disc) into Ptt.ico with PNG images, stdlib only."""
+"""Draws the PTT icon (white walkie-talkie on green, as on the phone) into Ptt.ico with PNG images, stdlib only."""
 
 import os
 import zlib
@@ -6,18 +6,32 @@ import struct
 
 SIZES = (16, 24, 32, 48, 64, 256)
 SUPERSAMPLE = 4
-BLUE = (45, 108, 223)
+GREEN = (38, 120, 90)
+RECTS_WHITE = ((60, 24, 64, 38),)
+RECTS_GREEN = ((45, 44, 63, 56), (45, 62, 63, 65), (45, 68, 63, 71), (45, 74, 63, 77))
 
 
 # region drawing
+def _in_round_rect(x, y, left, top, right, bottom, radius):
+    """True when a point is inside a rectangle with rounded corners."""
+    nearest_x = min(max(x, left + radius), right - radius)
+    nearest_y = min(max(y, top + radius), bottom - radius)
+    return left <= x <= right and top <= y <= bottom and (x - nearest_x) ** 2 + (y - nearest_y) ** 2 <= radius ** 2
+
+
 def _shape(x, y):
-    """Returns 'mic', 'disc' or None for a point in the unit square."""
-    if (x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.48 ** 2:
+    """
+    Returns 'radio', 'back' or None for a point in the unit square.
+    The walkie-talkie matches the phone's 108 unit adaptive icon (icon_front.xml), mapped so 14..94 fills the square.
+    """
+    if not _in_round_rect(x, y, 0.02, 0.02, 0.98, 0.98, 0.2):
         return None
-    capsule = abs(x - 0.5) <= 0.1 and 0.3 <= y <= 0.46 or min((x - 0.5) ** 2 + (y - c) ** 2 for c in (0.3, 0.46)) <= 0.01
-    ring = abs(((x - 0.5) ** 2 + (y - 0.46) ** 2) ** 0.5 - 0.18) <= 0.025 and y >= 0.46
-    stand = abs(x - 0.5) <= 0.022 and 0.64 <= y <= 0.74 or abs(x - 0.5) <= 0.12 and 0.72 <= y <= 0.76
-    return "mic" if capsule or ring or stand else "disc"
+    vx, vy = 14 + 80 * x, 14 + 80 * y
+    if any(l <= vx <= r and t <= vy <= b for l, t, r, b in RECTS_GREEN):
+        return "back"
+    if _in_round_rect(vx, vy, 38, 36, 70, 84, 6) or any(l <= vx <= r and t <= vy <= b for l, t, r, b in RECTS_WHITE):
+        return "radio"
+    return "back"
 
 
 def _pixel(px, py, size):
@@ -26,7 +40,7 @@ def _pixel(px, py, size):
     for sy in range(SUPERSAMPLE):
         for sx in range(SUPERSAMPLE):
             shape = _shape((px + (sx + 0.5) / SUPERSAMPLE) / size, (py + (sy + 0.5) / SUPERSAMPLE) / size)
-            color = (255, 255, 255, 255) if shape == "mic" else BLUE + (255,) if shape == "disc" else (0, 0, 0, 0)
+            color = (255, 255, 255, 255) if shape == "radio" else GREEN + (255,) if shape == "back" else (0, 0, 0, 0)
             totals = [t + c for t, c in zip(totals, color)]
     count = SUPERSAMPLE * SUPERSAMPLE
     alpha = totals[3] / count
