@@ -30,7 +30,7 @@ import android.widget.TextView
 class MainActivity : Activity() {
 
     companion object {
-        private const val WIFI_CHANNELS = 9
+        private const val WIFI_CHANNELS = 1
         private val BACKGROUND = Color.rgb(16, 20, 24)
         private val CARD = Color.rgb(28, 34, 40)
         private val MUTED = Color.rgb(140, 150, 160)
@@ -209,7 +209,7 @@ class MainActivity : Activity() {
         val channels = service.channels()
         if (channels != saved) {
             saved = channels
-            val items = (1..WIFI_CHANNELS).map { "WiFi channel $it" } + channels.map { "# " + it.name } + listOf("+ New channel")
+            val items = listOf("WiFi - everyone here") + channels.map { "# " + it.name } + listOf("+ New channel")
             picker.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
         }
         if (picker.selectedItemPosition != currentItem(service)) {

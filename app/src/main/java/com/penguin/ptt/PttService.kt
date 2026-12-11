@@ -190,7 +190,7 @@ class PttService : Service() {
 
     /** Short name of where this phone is talking now. */
     fun channelLabel(): String {
-        return if (mode == Link.NET) saved?.name ?: "" else "WiFi channel $channel"
+        return if (mode == Link.NET) saved?.name ?: "" else "WiFi"
     }
 
     /** Plays your own voice back while talking, kept as a setting. */

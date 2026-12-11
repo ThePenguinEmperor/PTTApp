@@ -10,7 +10,7 @@ Private channels also work over mobile data, directly phone to phone.
 - **Talk from anywhere:** double tap either volume key and keep the second press down. A short beep marks start and end, and the volume returns to what it was.
 - **Full duplex:** talk and listen at the same time, with echo cancelling.
 - **Serverless:** UDP broadcast on the local network. Nothing leaves your WiFi.
-- **Open WiFi channels 1 to 9:** anyone on the same WiFi and channel hears each other.
+- **One open WiFi channel:** everyone on the same WiFi hears each other, no setup.
 - **Private channels:** create one with a name, then invite people who are on the same WiFi as you.
   Once invited, a channel stays on the phone: join or leave it anytime, on WiFi or mobile data.
   Voice goes directly phone to phone. Rename a channel locally to avoid confusion.
