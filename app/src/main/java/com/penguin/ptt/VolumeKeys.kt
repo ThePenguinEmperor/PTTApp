@@ -87,7 +87,7 @@ class VolumeKeys(context: Context, private val service: PttService) {
     }
 
     private fun passOn(direction: Int) {
-        audio.adjustSuggestedStreamVolume(direction, AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI)
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
     }
 
     private fun restoreVolumes() {
