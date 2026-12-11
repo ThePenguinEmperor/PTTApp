@@ -14,6 +14,7 @@ import android.util.Log
  * Catches volume keys without Accessibility: a media session with remote volume receives every press
  * (direction +1 or -1, repeating while held) and a 0 on release. Normal presses are passed on to the
  * phone volume; a double tap held down talks, and the volume returns to its level before the first tap.
+ * Android delivers volume events only to a session that has a callback, so an empty one is set.
  */
 class VolumeKeys(context: Context, private val service: PttService) {
 
@@ -32,9 +33,10 @@ class VolumeKeys(context: Context, private val service: PttService) {
     private var lastEvent = 0L
 
     init {
+        session.setCallback(object : MediaSession.Callback() {}, main)
         session.setPlaybackToRemote(object : VolumeProvider(VOLUME_CONTROL_RELATIVE, 50, 25) {
             override fun onAdjustVolume(direction: Int) {
-                main.post { onAdjust(direction) }
+                onAdjust(direction)
             }
         })
         session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 0f).build())
