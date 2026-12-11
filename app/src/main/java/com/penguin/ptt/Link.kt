@@ -15,7 +15,8 @@ import java.util.concurrent.RejectedExecutionException
 
 /**
  * Serverless UDP transport.
- * LAN: broadcast to every local subnet on PORT.
+ * LAN: HELLO and BYE are broadcast to every local subnet on PORT; audio goes unicast to each member
+ * heard in the last few seconds, because WiFi delays and drops broadcasts, and falls back to broadcast.
  * NET: direct peer to peer; each peer is reached at the candidate address it answers from.
  * Both modes listen on PORT, so LAN invites arrive in either mode.
  * All sends run on one worker thread, so callers may be on the main thread.
@@ -27,6 +28,7 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
         const val NET = 1
         const val PORT = 40000
         private const val TAG = "PttLink"
+        private const val LAN_PEER_MS = 10000L
 
         private fun interfaces(): List<NetworkInterface> {
             return try {
@@ -43,6 +45,7 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
     private val socket = DatagramSocket(null)
     private val worker = Executors.newSingleThreadExecutor()
     private val peers = HashMap<Int, Peer>()
+    private val lanPeers = HashMap<Int, Pair<SocketAddress, Long>>()
     @Volatile private var broadcasts: List<SocketAddress> = emptyList()
     @Volatile private var running = true
     @Volatile var publicAddress = ""
@@ -61,11 +64,20 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
     fun send(packet: Packet) {
         val data = packet.encode()
         queue {
-            val targets = if (mode == LAN) broadcasts else synchronized(peers) {
+            val targets = if (mode == LAN) lanTargets(packet.type) else synchronized(peers) {
                 peers.values.flatMap { peer -> peer.confirmed?.let { listOf(it) } ?: peer.candidates }
             }
             targets.forEach { sendTo(data, it) }
         }
+    }
+
+    private fun lanTargets(type: Int): List<SocketAddress> {
+        if (type != Packet.AUDIO) {
+            return broadcasts
+        }
+        val now = System.currentTimeMillis()
+        val recent = synchronized(lanPeers) { lanPeers.values.filter { now - it.second < LAN_PEER_MS }.map { it.first } }
+        return recent.ifEmpty { broadcasts }
     }
 
     /** Queues a packet as a broadcast on every local subnet, in either mode. */
@@ -106,6 +118,7 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
     /** Forgets a NET peer. */
     fun removePeer(id: Int) {
         synchronized(peers) { peers.remove(id) }
+        synchronized(lanPeers) { lanPeers.remove(id) }
     }
 
     /** This phone's NET candidates: public address, local IPv4 and global IPv6, as for addPeer. */
@@ -168,6 +181,9 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
             val packet = Packet.decode(buffer, datagram.length) ?: continue
             if (mode == NET && packet.type != Packet.INVITE) {
                 synchronized(peers) { peers[packet.sender]?.confirmed = datagram.socketAddress }
+            }
+            if (mode == LAN && packet.type != Packet.INVITE) {
+                synchronized(lanPeers) { lanPeers[packet.sender] = Pair(datagram.socketAddress, System.currentTimeMillis()) }
             }
             onPacket(packet)
         }

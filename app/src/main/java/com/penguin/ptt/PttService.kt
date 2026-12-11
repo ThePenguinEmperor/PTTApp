@@ -422,7 +422,7 @@ class PttService : Service() {
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         val multicast = wifi.createMulticastLock("ptt")
-        val wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "ptt")
+        val wifiLock = wifi.createWifiLock(if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF, "ptt")
         val wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ptt:link")
         multicast.acquire()
         wifiLock.acquire()
