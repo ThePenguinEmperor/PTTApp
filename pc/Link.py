@@ -1,10 +1,13 @@
 """
 Serverless UDP transport, same as the Android app.
 A LAN socket on PORT always runs, so LAN invites arrive in either mode.
-LAN: broadcast to every local subnet. NET: direct peer to peer from a second, dual stack socket.
+LAN: HELLO and BYE are broadcast to every local subnet; AUDIO goes unicast to each member heard in the
+last LAN_PEER_S, because WiFi delays and drops broadcasts, falling back to broadcast. It is sent from and
+received on the PORT socket, as the phones expect. NET: direct peer to peer from a second, dual stack socket.
 All sends run on one worker thread, so callers may be on the UI thread.
 """
 
+import time
 import queue
 import socket
 import threading
@@ -12,11 +15,12 @@ import threading
 import Log
 import Stun
 import NetInfo
-from Packet import Packet
+import Packet
 
 LAN = 0
 NET = 1
 PORT = 40000
+LAN_PEER_S = 10.0
 
 
 class Link:
@@ -28,6 +32,7 @@ class Link:
         self._on_packet = on_packet
         self._on_public = on_public
         self._peers = {}
+        self._lan_peers = {}
         self._broadcasts = []
         self._lock = threading.Lock()
         self._tasks = queue.Queue()
@@ -43,7 +48,7 @@ class Link:
     def send(self, packet):
         """Queues a packet for every member of the channel."""
         data = packet.encode()
-        self._tasks.put(lambda: [self._send_to(data, t) for t in self._targets()])
+        self._tasks.put(lambda: [self._send_to(data, t) for t in self._targets(packet.kind)])
 
     def broadcast(self, packet):
         """Queues a packet as a broadcast on every local subnet, in either mode."""
@@ -63,6 +68,7 @@ class Link:
         """Forgets a NET peer."""
         with self._lock:
             self._peers.pop(peer_id, None)
+            self._lan_peers.pop(peer_id, None)
 
     def candidates(self):
         """This PC's NET candidates: public address, local IPv4 and global IPv6, as for add_peer."""
@@ -93,10 +99,14 @@ class Link:
         sock.bind(("::", 0))
         return sock
 
-    def _targets(self):
-        if self.mode == LAN:
+    def _targets(self, kind):
+        if self.mode == LAN and kind != Packet.AUDIO:
             return self._broadcasts
+        now = time.time()
         with self._lock:
+            if self.mode == LAN:
+                recent = [address for address, seen in self._lan_peers.values() if now - seen < LAN_PEER_S]
+                return recent or self._broadcasts
             return [t for peer in self._peers.values() for t in ([peer["confirmed"]] if peer["confirmed"] else peer["candidates"])]
 
     def _refresh_now(self):
@@ -161,9 +171,12 @@ class Link:
             if self.mode == NET and Stun.is_response(data):
                 self._on_stun(Stun.parse(data))
                 continue
-            packet = Packet.decode(data)
+            packet = Packet.Packet.decode(data)
             if packet is None:
                 continue
+            if self.mode == LAN and packet.kind != Packet.INVITE:
+                with self._lock:
+                    self._lan_peers[packet.sender] = (source, time.time())
             if self.mode == NET and sock is self._socket:
                 with self._lock:
                     if packet.sender in self._peers:

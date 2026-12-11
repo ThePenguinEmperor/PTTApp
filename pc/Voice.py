@@ -1,6 +1,7 @@
 """
 Microphone capture and per-member playback through the Windows waveIn/waveOut API, both at once.
 Frames are 40 ms of 8 kHz mu-law, as on the phones. There is no echo cancelling: use a headset.
+Talk keeps recording TAIL_S after release so the last word is sent; new streams start with 80 ms of silence against jitter.
 """
 
 import math
@@ -16,6 +17,7 @@ import Ulaw
 RATE = 8000
 FRAME_BYTES = 640
 IDLE_S = 3.0
+TAIL_S = 0.3
 _WAVE_MAPPER = 0xFFFFFFFF
 _WHDR_DONE = 1
 _PREBUFFER = bytes(FRAME_BYTES * 2)
@@ -48,22 +50,33 @@ class Voice:
     def __init__(self, on_frame):
         self._on_frame = on_frame
         self._recording = False
+        self._stop_at = math.inf
+        self._talk_lock = threading.Lock()
         self._tracks = {}
         self._lock = threading.Lock()
 
     # region talking
     def set_talk(self, on):
-        """Starts or stops sending microphone frames."""
-        was_recording = self._recording
-        self._recording = on
-        if on and not was_recording:
+        """Starts sending microphone frames, or stops after TAIL_S."""
+        with self._talk_lock:
+            self._stop_at = math.inf if on else time.time() + TAIL_S
+            start = on and not self._recording
+            self._recording = self._recording or on
+        if start:
             threading.Thread(target=self._capture_loop, daemon=True).start()
+
+    def _keep_recording(self):
+        """False once the tail has passed; then a new set_talk(True) starts a fresh capture thread."""
+        with self._talk_lock:
+            self._recording = time.time() < self._stop_at
+            return self._recording
 
     def _capture_loop(self):
         handle = ctypes.c_void_p()
         if _winmm.waveInOpen(ctypes.byref(handle), _WAVE_MAPPER, ctypes.byref(_FORMAT), None, None, 0) != 0:
             Log.error("mic", "no input device")
-            self._recording = False
+            with self._talk_lock:
+                self._recording = False
             return
         buffers = [ctypes.create_string_buffer(FRAME_BYTES) for i in range(4)]
         headers = [_WaveHeader(ctypes.cast(b, ctypes.c_void_p), FRAME_BYTES) for b in buffers]
@@ -72,7 +85,7 @@ class Voice:
             _winmm.waveInAddBuffer(handle, ctypes.byref(header), _HEADER_SIZE)
         _winmm.waveInStart(handle)
         index = 0
-        while self._recording:
+        while self._keep_recording():
             header = headers[index]
             if not header.flags & _WHDR_DONE:
                 time.sleep(0.005)
@@ -117,7 +130,7 @@ class Voice:
 
     def close(self):
         """Stops everything."""
-        self._recording = False
+        self._stop_at = 0.0
         with self._lock:
             for track in self._tracks.values():
                 self._close_track(track)
