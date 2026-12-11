@@ -49,6 +49,7 @@ class SettingsActivity : Activity() {
         root.addView(lockBox)
         root.addView(text("Shows a Talk action in the notification. On Xiaomi also allow lock screen " +
             "notifications for PTT in the phone's notification settings.", 14f, Ui.MUTED))
+        root.addView(text(buildLabel(), 12f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@SettingsActivity, 32), 0, 0) })
         setContentView(root)
     }
 
@@ -68,6 +69,13 @@ class SettingsActivity : Activity() {
     // endregion lifecycle
 
     // region views
+    private fun buildLabel(): String {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        val installed = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(info.lastUpdateTime))
+        @Suppress("DEPRECATION")
+        return "Version " + info.versionName + " (build " + info.versionCode + "), installed " + installed
+    }
+
 
     private fun text(value: String, size: Float, color: Int): TextView {
         val made = TextView(this)
