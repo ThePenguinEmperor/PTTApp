@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -155,6 +157,7 @@ class PttService : Service() {
     fun startTalk() {
         if (!talking) {
             talking = true
+            beep(ToneGenerator.TONE_PROP_BEEP)
             voice.startTalk()
             changed()
         }
@@ -190,6 +193,13 @@ class PttService : Service() {
         return if (mode == Link.NET) saved?.name ?: "" else "WiFi channel $channel"
     }
 
+    /** Plays your own voice back while talking, kept as a setting. */
+    var hearSelf: Boolean
+        get() = getSharedPreferences("ptt", MODE_PRIVATE).getBoolean("hear_self", false)
+        set(value) {
+            getSharedPreferences("ptt", MODE_PRIVATE).edit().putBoolean("hear_self", value).apply()
+        }
+
     /** Optional talk button on the lock screen, kept as a setting. */
     var onLockScreen: Boolean
         get() = getSharedPreferences("ptt", MODE_PRIVATE).getBoolean("lock_screen", false)
@@ -203,6 +213,7 @@ class PttService : Service() {
         if (talking) {
             talking = false
             voice.stopTalk()
+            beep(ToneGenerator.TONE_PROP_ACK)
             changed()
         }
     }
@@ -300,6 +311,16 @@ class PttService : Service() {
     // endregion controls
 
     // region traffic
+    private fun beep(tone: Int) {
+        try {
+            val generator = ToneGenerator(AudioManager.STREAM_MUSIC, 60)
+            generator.startTone(tone, 120)
+            main.postDelayed({ generator.release() }, 300)
+        } catch (e: RuntimeException) {
+            Log.e("PttService", "beep: " + e.message)
+        }
+    }
+
     private fun channelByte(): Int {
         return if (mode == Link.LAN) channel else 0
     }
@@ -332,6 +353,9 @@ class PttService : Service() {
     private fun sendAudio(frame: ByteArray) {
         members.heard(myId, System.currentTimeMillis())
         link?.send(Packet(Packet.AUDIO, channelByte(), myId, frame))
+        if (hearSelf) {
+            voice.play(myId, frame)
+        }
     }
 
     private fun onPacket(packet: Packet) {

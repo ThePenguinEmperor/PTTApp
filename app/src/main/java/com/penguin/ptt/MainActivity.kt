@@ -221,7 +221,7 @@ class MainActivity : Activity() {
         renameButton.visibility = inviteButton.visibility
         inviteButton.isEnabled = !service.isInviting()
         inviteButton.text = if (service.isInviting()) "Inviting..." else "Invite nearby"
-        info.text = if (inSaved) "Private channel. Works on WiFi and mobile data." else "Open to everyone on this WiFi. Vol-down tap, then hold vol-up to talk."
+        info.text = if (inSaved) "Private channel. Works on WiFi and mobile data." else "Open to everyone on this WiFi. Double tap a volume key and hold to talk."
         val circle = GradientDrawable()
         circle.shape = GradientDrawable.OVAL
         circle.setColor(if (service.talking) LIVE else IDLE)

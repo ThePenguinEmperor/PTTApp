@@ -7,7 +7,7 @@ Private channels also work over mobile data, directly phone to phone.
 
 ## Features
 
-- **Talk from anywhere:** tap volume down, then hold volume up. You transmit while volume up is held, and the button shows TALKING.
+- **Talk from anywhere:** double tap either volume key and keep the second press down. A short beep marks start and end, and the volume returns to what it was.
 - **Full duplex:** talk and listen at the same time, with echo cancelling.
 - **Serverless:** UDP broadcast on the local network. Nothing leaves your WiFi.
 - **Open WiFi channels 1 to 9:** anyone on the same WiFi and channel hears each other.
@@ -40,10 +40,10 @@ so the system does not stop it in the background.
 | Action | How |
 |---|---|
 | Talk from the app | Hold **PUSH TO TALK** |
-| Talk from any app | Tap volume down, then within 0.8 s press and hold volume up |
+| Talk from any app | Double tap a volume key within 0.5 s and hold the second press |
 | Mute a member | Tap them in the list (red dot); tap again to unmute. Forgotten on channel change or restart |
-| Lower the volume | Press volume down as usual; it applies after 0.8 s |
-| Raise the volume | Press volume up as usual |
+| Change the volume | Press the volume keys as usual |
+| Hear yourself | **Settings**, **Hear myself while talking** (use headphones) |
 | Create a private channel | Pick **+ New channel**, type a name, press Create |
 | Add people | In the channel, press **Invite nearby**. Phones on the same WiFi get a Join prompt for 60 s |
 | Rename or leave | **Rename** (this phone only) or **Leave** (needs a new invite to come back) |

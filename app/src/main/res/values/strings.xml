@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="key_service_description">Press volume down, then hold volume up to talk on your push to talk channel from any app.</string>
+    <string name="key_service_description">Double tap either volume key and hold the second press to talk on your push to talk channel from any app.</string>
 </resources>

@@ -1,54 +1,46 @@
 package com.penguin.ptt
 
 /**
- * Volume key gesture: press vol-down, then press vol-up within WINDOW_MS.
- * Transmit lasts while vol-up stays down. A vol-down with no vol-up after it
- * expires, and the caller then lowers the volume as the key normally would.
+ * Volume key gesture: double tap either volume key and keep the second press down to talk.
+ * The first tap changes the volume as usual; the caller saves the volume on FIRST and restores it on START.
  */
 class VolumeGesture {
 
-    enum class Action { PASS, CONSUME, START, STOP }
+    enum class Action { PASS, FIRST, START, CONSUME, STOP }
 
     companion object {
-        const val WINDOW_MS = 800L
+        const val WINDOW_MS = 500L
     }
 
-    private var armedAt = -1L
-    private var talking = false
+    private var firstAt = -1L
+    private var talkKey = -1
 
     /**
-     * Feeds one key event.
-     * @param volumeUp true for vol-up, false for vol-down.
-     * @param pressed true on key down, false on key up.
+     * Feeds one volume key event.
+     * @param key the key code; the release of the key that started talk stops it.
+     * @param repeat the event repeat count; held keys repeat.
      */
-    fun onKey(volumeUp: Boolean, pressed: Boolean, now: Long): Action {
-        if (!volumeUp) {
-            if (pressed && !talking) {
-                armedAt = now
+    fun onKey(key: Int, pressed: Boolean, repeat: Int, now: Long): Action {
+        if (talkKey >= 0) {
+            if (!pressed && key == talkKey) {
+                talkKey = -1
+                return Action.STOP
             }
             return Action.CONSUME
         }
-        if (talking) {
-            if (pressed) {
-                return Action.CONSUME
-            }
-            talking = false
-            return Action.STOP
+        if (!pressed) {
+            return Action.PASS
         }
-        if (pressed && armedAt >= 0 && now - armedAt <= WINDOW_MS) {
-            armedAt = -1L
-            talking = true
+        if (repeat > 0) {
+            firstAt = -1L
+            return Action.PASS
+        }
+        if (firstAt >= 0 && now - firstAt <= WINDOW_MS) {
+            firstAt = -1L
+            talkKey = key
             return Action.START
         }
-        return Action.PASS
-    }
-
-    /** Returns true once when an armed vol-down timed out with no vol-up. */
-    fun expired(now: Long): Boolean {
-        if (armedAt < 0 || now - armedAt <= WINDOW_MS) {
-            return false
-        }
-        armedAt = -1L
-        return true
+        firstAt = now
+        return Action.FIRST
     }
 }

@@ -3,19 +3,22 @@ package com.penguin.ptt
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.media.AudioManager
-import android.os.Handler
-import android.os.Looper
+import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 
 /**
  * Accessibility service that sees volume keys while other apps are in front.
- * Android delivers these only while the screen is on.
+ * Active only while PTT is connected to a channel.
  */
 class KeyService : AccessibilityService() {
 
+    companion object {
+        private val STREAMS = intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_VOICE_CALL, AudioManager.STREAM_RING)
+    }
+
     private val gesture = VolumeGesture()
-    private val main = Handler(Looper.getMainLooper())
+    private var savedVolumes = IntArray(STREAMS.size)
 
     // region keys
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -24,20 +27,31 @@ class KeyService : AccessibilityService() {
         if (service == null || (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN)) {
             return false
         }
-        val action = gesture.onKey(code == KeyEvent.KEYCODE_VOLUME_UP, event.action == KeyEvent.ACTION_DOWN, System.currentTimeMillis())
-        when (action) {
-            VolumeGesture.Action.START -> service.startTalk()
-            VolumeGesture.Action.STOP -> service.stopTalk()
-            VolumeGesture.Action.CONSUME -> main.postDelayed({ checkExpired() }, VolumeGesture.WINDOW_MS + 50)
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        when (gesture.onKey(code, event.action == KeyEvent.ACTION_DOWN, event.repeatCount, event.eventTime)) {
             VolumeGesture.Action.PASS -> return false
+            VolumeGesture.Action.FIRST -> {
+                savedVolumes = STREAMS.map { audio.getStreamVolume(it) }.toIntArray()
+                return false
+            }
+            VolumeGesture.Action.START -> {
+                restoreVolumes(audio)
+                service.startTalk()
+            }
+            VolumeGesture.Action.STOP -> service.stopTalk()
+            VolumeGesture.Action.CONSUME -> {
+            }
         }
         return true
     }
 
-    private fun checkExpired() {
-        if (gesture.expired(System.currentTimeMillis())) {
-            val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            audio.adjustSuggestedStreamVolume(AudioManager.ADJUST_LOWER, AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI)
+    private fun restoreVolumes(audio: AudioManager) {
+        STREAMS.forEachIndexed { index, stream ->
+            try {
+                audio.setStreamVolume(stream, savedVolumes[index], 0)
+            } catch (e: SecurityException) {
+                Log.e("PttKeys", "volume: " + e.message)
+            }
         }
     }
     // endregion keys

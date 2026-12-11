@@ -1,54 +1,54 @@
 package com.penguin.ptt
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Covers the vol-down then vol-up gesture: start, hold, stop, timeout and pass through.
+ * Covers the double tap gesture: start on the second press, hold, stop on its release, and normal volume use.
  * Run: ./gradlew testDebugUnitTest --tests "*VolumeGestureTest"
  */
 class VolumeGestureTest {
 
+    private val up = 24
+    private val down = 25
+
     // region cases
     @Test
-    fun downThenUpTalksWhileUpIsHeld() {
+    fun doubleTapTalksWhileSecondPressIsHeld() {
         val gesture = VolumeGesture()
-        assertEquals(VolumeGesture.Action.CONSUME, gesture.onKey(false, true, 0))
-        assertEquals(VolumeGesture.Action.CONSUME, gesture.onKey(false, false, 100))
-        assertEquals(VolumeGesture.Action.START, gesture.onKey(true, true, 300))
-        assertEquals(VolumeGesture.Action.CONSUME, gesture.onKey(true, true, 800))
-        assertEquals(VolumeGesture.Action.STOP, gesture.onKey(true, false, 2000))
-        assertFalse(gesture.expired(5000))
+        assertEquals(VolumeGesture.Action.FIRST, gesture.onKey(up, true, 0, 0))
+        assertEquals(VolumeGesture.Action.PASS, gesture.onKey(up, false, 0, 80))
+        assertEquals(VolumeGesture.Action.START, gesture.onKey(up, true, 0, 250))
+        assertEquals(VolumeGesture.Action.CONSUME, gesture.onKey(up, true, 5, 900))
+        assertEquals(VolumeGesture.Action.CONSUME, gesture.onKey(down, true, 0, 1000))
+        assertEquals(VolumeGesture.Action.CONSUME, gesture.onKey(down, false, 0, 1100))
+        assertEquals(VolumeGesture.Action.STOP, gesture.onKey(up, false, 0, 2000))
     }
 
     @Test
-    fun upAloneStillChangesVolume() {
+    fun eitherKeyCanBeTheSecondTap() {
         val gesture = VolumeGesture()
-        assertEquals(VolumeGesture.Action.PASS, gesture.onKey(true, true, 0))
-        assertEquals(VolumeGesture.Action.PASS, gesture.onKey(true, false, 50))
+        gesture.onKey(down, true, 0, 0)
+        gesture.onKey(down, false, 0, 50)
+        assertEquals(VolumeGesture.Action.START, gesture.onKey(up, true, 0, 300))
+        assertEquals(VolumeGesture.Action.STOP, gesture.onKey(up, false, 0, 600))
     }
 
     @Test
-    fun lateUpDoesNotTalkAndDownExpiresOnce() {
+    fun slowTapsOnlyChangeVolume() {
         val gesture = VolumeGesture()
-        gesture.onKey(false, true, 0)
-        gesture.onKey(false, false, 50)
-        assertFalse(gesture.expired(VolumeGesture.WINDOW_MS))
-        assertEquals(VolumeGesture.Action.PASS, gesture.onKey(true, true, VolumeGesture.WINDOW_MS + 1))
-        assertTrue(gesture.expired(VolumeGesture.WINDOW_MS + 1))
-        assertFalse(gesture.expired(VolumeGesture.WINDOW_MS + 2))
+        gesture.onKey(up, true, 0, 0)
+        gesture.onKey(up, false, 0, 50)
+        assertEquals(VolumeGesture.Action.FIRST, gesture.onKey(up, true, 0, VolumeGesture.WINDOW_MS + 1))
     }
 
     @Test
-    fun downWhileTalkingDoesNotArm() {
+    fun holdingOneKeyDoesNotCountAsTap() {
         val gesture = VolumeGesture()
-        gesture.onKey(false, true, 0)
-        gesture.onKey(true, true, 100)
-        assertEquals(VolumeGesture.Action.CONSUME, gesture.onKey(false, true, 200))
-        gesture.onKey(true, false, 300)
-        assertFalse(gesture.expired(5000))
+        gesture.onKey(up, true, 0, 0)
+        assertEquals(VolumeGesture.Action.PASS, gesture.onKey(up, true, 1, 100))
+        gesture.onKey(up, false, 0, 200)
+        assertEquals(VolumeGesture.Action.FIRST, gesture.onKey(up, true, 0, 300))
     }
     // endregion cases
 }
