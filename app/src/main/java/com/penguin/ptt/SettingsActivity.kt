@@ -1,19 +1,16 @@
 package com.penguin.ptt
 
 import android.app.Activity
-import android.content.Intent
 import android.os.Bundle
-import android.provider.Settings
 import android.view.inputmethod.EditorInfo
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Settings: this device's name, volume keys, hearing yourself and the lock screen talk button. */
+/** Settings: this device's name, volume key help, hearing yourself and the lock screen talk button. */
 class SettingsActivity : Activity() {
 
-    private lateinit var keysState: TextView
     private lateinit var lockBox: CheckBox
     private lateinit var selfBox: CheckBox
     private lateinit var nameField: EditText
@@ -35,11 +32,8 @@ class SettingsActivity : Activity() {
         root.addView(nameField)
         root.addView(text("Others see this name in their member list.", 14f, Ui.MUTED))
         root.addView(section("VOLUME KEYS"))
-        keysState = text("", 15f, android.graphics.Color.WHITE)
-        root.addView(keysState)
-        root.addView(text("Double tap either volume key and hold the second press to talk, from any app. " +
-            "To turn on: Accessibility, More downloaded services, PTT volume keys, On.", 14f, Ui.MUTED))
-        root.addView(Ui.button(this, "Open accessibility settings") { openAccessibility() })
+        root.addView(text("Double tap either volume key and hold the second press to talk, from any app, " +
+            "while connected. No setup needed. If a music app is playing, it gets the volume keys instead.", 14f, Ui.MUTED))
         root.addView(section("SOUND"))
         selfBox = CheckBox(this)
         selfBox.text = "Hear myself while talking"
@@ -60,9 +54,6 @@ class SettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        val enabled = (Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: "").contains("$packageName/")
-        keysState.text = if (enabled) "On" else "Off"
-        keysState.setTextColor(if (enabled) Ui.IDLE else Ui.LIVE)
         lockBox.isChecked = PttService.instance?.onLockScreen == true
         lockBox.isEnabled = PttService.instance != null
         selfBox.isChecked = PttService.instance?.hearSelf == true
@@ -77,15 +68,6 @@ class SettingsActivity : Activity() {
     // endregion lifecycle
 
     // region views
-    private fun openAccessibility() {
-        val target = packageName + "/" + KeyService::class.java.name
-        val args = Bundle()
-        args.putString(":settings:fragment_args_key", target)
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-            .putExtra(":settings:fragment_args_key", target)
-            .putExtra(":settings:show_fragment_args", args)
-        startActivity(intent)
-    }
 
     private fun text(value: String, size: Float, color: Int): TextView {
         val made = TextView(this)

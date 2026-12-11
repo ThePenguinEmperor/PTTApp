@@ -28,9 +28,7 @@ Private channels also work over mobile data, directly phone to phone.
 
 1. Install the app and open it once.
 2. Allow the microphone (and notifications on Android 13 and later).
-3. Open **Settings** in the app, then **Open accessibility settings**. On Xiaomi: **More downloaded services**,
-   **PTT volume keys**, **On**. (Do not use it as the "Volume key shortcut"; that is a different feature.)
-4. Pick a channel. Phones on the same WiFi and channel now see each other.
+3. Pick a channel. Volume keys work right away; no Accessibility setup. Phones on the same WiFi and channel now see each other.
 
 On Xiaomi (MIUI), also allow **Autostart** and set battery saver to **No restrictions** for PTT,
 so the system does not stop it in the background.
@@ -54,7 +52,8 @@ so the system does not stop it in the background.
 
 ## Limits
 
-- Volume keys work only with the screen on. Android does not pass them to apps while the screen is off.
+- Volume keys reach PTT through a media session while connected. If a music or video app is playing,
+  it gets the volume keys instead. With the screen off, Android may keep them for the system.
 - Widgets cannot sense a held finger, so the widget and lock screen button toggle talking.
 - Private channels over mobile data need UDP hole punching to succeed. It works on most networks and on IPv6.
   Some carriers use strict (symmetric) NAT; two such phones cannot reach each other, and there is no relay.
@@ -75,7 +74,7 @@ so the system does not stop it in the background.
 | Home screen widget and lock screen toggle | `PttWidget.kt` |
 | Microphone, playback and voice codec | `Voice.kt`, `Ulaw.kt` |
 | Live member list | `Members.kt` |
-| Volume key gesture | `VolumeGesture.kt`, `KeyService.kt` |
+| Volume key gesture | `VolumeGesture.kt`, `VolumeKeys.kt` |
 | Over the air updates | `Updater.kt`, `tools/release.sh` |
 
 On WiFi, each phone broadcasts a HELLO with its name every second on UDP port 40000,

@@ -89,6 +89,7 @@ class PttService : Service() {
     private lateinit var voice: Voice
     private lateinit var locks: List<Any>
     private var link: Link? = null
+    private var keys: VolumeKeys? = null
     private var rendezvous: Rendezvous? = null
     private var lastHello = 0L
     private val muted = HashSet<Int>()
@@ -102,6 +103,7 @@ class PttService : Service() {
         voice = Voice(this) { sendAudio(it) }
         locks = takeLocks()
         startInForeground()
+        keys = VolumeKeys(this, this)
         connect(Link.LAN, 1, null)
     }
 
@@ -115,6 +117,7 @@ class PttService : Service() {
 
     override fun onDestroy() {
         main.removeCallbacks(tick)
+        keys?.close()
         disconnect()
         voice.close()
         releaseLocks()
