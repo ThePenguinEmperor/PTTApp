@@ -16,6 +16,8 @@ from Link import LAN, NET
 from Radio import Radio, TICK_S
 
 POLL_S = 0.05
+MUTEX_NAME = "Local\\PttPcSingleInstance"
+_ERROR_ALREADY_EXISTS = 183
 WIFI_COUNT = 1
 
 
@@ -176,5 +178,25 @@ class PttApi:
     # endregion app
 
 
+def acquire_instance():
+    """Returns a named mutex handle to keep while running, or None when another instance holds it."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    handle = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+    return None if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS else handle
+
+
+def show_first_instance():
+    """Brings back the running instance's window, retrying while it is still starting up."""
+    for attempt in range(20):
+        if Tray.show_running():
+            return
+        time.sleep(0.25)
+
+
 if __name__ == "__main__":
-    PttApi().run()
+    instance = acquire_instance()
+    if instance is None:
+        show_first_instance()
+    else:
+        PttApi().run()

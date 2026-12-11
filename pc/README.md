@@ -28,6 +28,7 @@ Use a headset: the PC has no echo cancelling, so speakers would feed back into t
 | Join a channel | Answer **Yes** to an invite. It stays saved; pick it anytime, on any network |
 | Leave | **Leave** forgets the channel; a new invite is needed to come back |
 | Go offline | **Disconnect** in the window or the tray menu; **Connect** joins the picked channel again |
+| Open again | Starting PTT while it runs brings back the open window; only one copy runs |
 | Hide or quit | Closing the window hides it in the tray. Click the tray icon to show it; right-click, **Quit** to exit |
 | Mute a member | Click them in the list (red, "muted"); click again to unmute. Forgotten on channel change |
 

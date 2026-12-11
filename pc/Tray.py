@@ -9,6 +9,8 @@ _WM_CLOSE = 0x0010
 _WM_LBUTTONUP = 0x0202
 _WM_RBUTTONUP = 0x0205
 _WM_TRAY = 0x8001
+WM_SHOW = 0x8002
+CLASS_NAME = "PttTray"
 _NIM_ADD, _NIM_MODIFY, _NIM_DELETE = 0, 1, 2
 _NIF_MESSAGE, _NIF_ICON, _NIF_TIP = 1, 2, 4
 _TPM_RETURNCMD_NONOTIFY = 0x0180
@@ -24,6 +26,7 @@ _user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM
 _user32.DefWindowProcW.restype = _LRESULT
 _user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 _user32.CreateWindowExW.restype = wintypes.HWND
+_user32.FindWindowW.restype = wintypes.HWND
 _user32.LoadIconW.restype = wintypes.HICON
 _user32.LoadImageW.restype = wintypes.HANDLE
 _user32.CreatePopupMenu.restype = wintypes.HMENU
@@ -52,6 +55,7 @@ class _NotifyIconData(ctypes.Structure):
 class Tray:
     """
     Tray icon from an .ico file (Windows default icon if missing): left click shows the window, right click opens a menu.
+    A WM_SHOW message to its hidden window, sent by a second launch, also shows the window.
     menu_items() returns (id, label) pairs; on_command(id) runs on the tray thread, so it must only queue work.
     """
 
@@ -79,11 +83,20 @@ class Tray:
             _user32.PostMessageW(self._window, _WM_CLOSE, 0, 0)
     # endregion api
 
+    @staticmethod
+    def show_running():
+        """Asks an already running instance to show its window; False when none is found."""
+        window = _user32.FindWindowW(CLASS_NAME, None)
+        if not window:
+            return False
+        _user32.PostMessageW(window, WM_SHOW, 0, 0)
+        return True
+
     # region message_loop
     def _run(self):
         instance = ctypes.windll.kernel32.GetModuleHandleW(None)
-        _user32.RegisterClassW(ctypes.byref(_WndClass(0, self._proc, 0, 0, instance, None, None, None, None, "PttTray")))
-        self._window = _user32.CreateWindowExW(0, "PttTray", "PTT", 0, 0, 0, 0, 0, None, None, instance, None)
+        _user32.RegisterClassW(ctypes.byref(_WndClass(0, self._proc, 0, 0, instance, None, None, None, None, CLASS_NAME)))
+        self._window = _user32.CreateWindowExW(0, CLASS_NAME, "PTT", 0, 0, 0, 0, 0, None, None, instance, None)
         size = _user32.GetSystemMetrics(_SM_CXSMICON)
         icon = _user32.LoadImageW(None, self._icon_path, _IMAGE_ICON, size, size, _LR_LOADFROMFILE)
         icon = icon or _user32.LoadIconW(None, ctypes.c_void_p(_IDI_APPLICATION))
@@ -96,6 +109,8 @@ class Tray:
 
     def _window_proc(self, window, message, wparam, lparam):
         if message == _WM_TRAY and lparam == _WM_LBUTTONUP:
+            self._on_command("show")
+        elif message == WM_SHOW:
             self._on_command("show")
         elif message == _WM_TRAY and lparam == _WM_RBUTTONUP:
             self._show_menu(window)
