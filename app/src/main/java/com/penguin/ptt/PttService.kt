@@ -128,7 +128,7 @@ class PttService : Service() {
     // region controls
     /**
      * Switches the channel.
-     * @param newMode Link.LAN (WiFi channel 1 to 9, from newChannel) or Link.NET (newSaved, peer to peer).
+     * @param newMode Link.LAN (open WiFi channel, from newChannel) or Link.NET (newSaved, peer to peer).
      */
     fun connect(newMode: Int, newChannel: Int, newSaved: Channel?) {
         disconnect()
