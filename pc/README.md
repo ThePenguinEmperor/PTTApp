@@ -19,10 +19,11 @@ Use a headset: the PC has no echo cancelling, so speakers would feed back into t
 
 | Action | How |
 |---|---|
-| Talk | Hold **PUSH TO TALK**, or hold **F8** in any app |
-| Change the talk key | Press **Change key**, then the key (reset to F8 on restart) |
-| WiFi channel | Pick **WiFi channel 1** to **9** |
-| Create a private channel | Pick **New channel...** and type a name |
+| Talk | Hold **PUSH TO TALK**, or hold the talk key (**F8** by default) in any app. A beep marks start and end |
+| Settings | **Settings**: your name, the talk key, and hear yourself while talking. Saved for next time |
+| Change the talk key | **Settings**, **Change**, then press a key or a mouse button (middle, right or side) |
+| WiFi | **WiFi - everyone here** is the one open channel for everyone on this network |
+| Create a private channel | Pick **+ New channel** and type a name |
 | Add people | In a private channel, press **Invite**. Phones and PCs on the same WiFi get a Join prompt for 60 s |
 | Join a channel | Answer **Yes** to an invite. It stays saved; pick it anytime, on any network |
 | Leave | **Leave** forgets the channel; a new invite is needed to come back |
@@ -46,8 +47,8 @@ The app listens while it is in the tray, unless you disconnect.
 | Wire format, codec, STUN | `Packet.py`, `Ulaw.py`, `Stun.py` |
 | Address exchange (ntfy.sh) and AES-GCM | `Rendezvous.py`, `AesGcm.py` |
 | Microphone and speakers (waveIn/waveOut) | `Voice.py` |
-| Members, saved channels | `Members.py`, `Channels.py` |
+| Members, saved channels, settings | `Members.py`, `Channels.py`, `Settings.py` |
 
-Saved channels are kept in `%APPDATA%\PTTApp\channels.txt`. Nothing else is saved.
+Saved channels and settings are kept in `%APPDATA%\PTTApp` (`channels.txt`, `settings.json`). Nothing else is saved.
 
 Tests, run from `pc/`: `python -m unittest discover -s tests -t . -v`

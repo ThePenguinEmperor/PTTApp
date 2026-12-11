@@ -3,6 +3,7 @@
  */
 class PttPage {
     static POLL_MS = 100;
+    static MOUSE_KEYS = { 1: [4, 'Middle mouse'], 2: [2, 'Right mouse'], 3: [5, 'Mouse back'], 4: [6, 'Mouse forward'] };
 
     /**
      * Builds the layout; polling starts once the pywebview bridge is ready.
@@ -15,6 +16,8 @@ class PttPage {
         this.build();
         set_app_theme('dark');
         document.addEventListener('keydown', e => this.on_key(e));
+        document.addEventListener('mousedown', e => this.on_mouse_key(e), true);
+        document.addEventListener('mouseup', e => this.block_side_buttons(e), true);
         this.poll();
     }
 
@@ -39,7 +42,7 @@ class PttPage {
         this.talk_button.addEventListener('pointercancel', e => this.on_talk_press(e, false));
         this.key_label = oc.object_generate('div', { parent: 'ptt_app', row: 3, col: 1, sticky: 'w', class_name: 'ptt_muted_text' });
         this.online_button = oc.object_generate('button', { parent: 'ptt_app', row: 3, col: 2, class_name: 'ptt_small', events: { click: () => this.on_online() } });
-        oc.object_generate('button', { parent: 'ptt_app', row: 3, col: 3, text: 'Change key', class_name: 'ptt_small', events: { click: () => this.api.start_key_choice() } });
+        oc.object_generate('button', { parent: 'ptt_app', row: 3, col: 3, text: 'Settings', class_name: 'ptt_small', events: { click: () => this.open_settings() } });
         this.status_label = oc.object_generate('div', { parent: 'ptt_app', row: 4, col: 1, col_span: 3, sticky: 'w', class_name: 'ptt_muted_text' });
         this.member_list = oc.object_generate('div', { parent: 'ptt_app', row: 5, col: 1, col_span: 3, sticky: 'nsew', class_name: 'ptt_members' });
     }
@@ -73,7 +76,7 @@ class PttPage {
         let key = JSON.stringify(state.choices);
         if (key !== this.choices_key) {
             this.choices_key = key;
-            this.channel_select.replaceChildren(...state.choices.concat(['New channel...']).map((name, i) => new Option(name, String(i))));
+            this.channel_select.replaceChildren(...state.choices.concat(['+ New channel']).map((name, i) => new Option(name, String(i))));
         }
         if (document.activeElement !== this.channel_select) {
             this.channel_select.value = String(state.selected);
@@ -98,6 +101,47 @@ class PttPage {
         this.member_list.replaceChildren(...rows);
     }
     // #endregion layout
+
+    /**
+     * Opens the settings popup: name, hear yourself and the talk key, saved at once on change.
+     */
+    open_settings() {
+        let state = this.state;
+        new PopupOverlay(box => {
+            let oc = document.oc;
+            oc.configure_grid(box, { gap: 8 });
+            oc.configure_column(box, 1, { weight: 1 });
+            oc.object_generate('h3', { parent: box, row: 1, col: 1, col_span: 2, text: 'Settings' });
+            oc.object_generate('div', { parent: box, row: 2, col: 1, col_span: 2, text: 'YOUR NAME', class_name: 'ptt_section' });
+            let name = oc.object_generate('input', { parent: box, row: 3, col: 1, col_span: 2, sticky: 'ew', class_name: 'ptt_select', value: state.name, placeholder: state.shown_name });
+            oc.object_generate('div', { parent: box, row: 4, col: 1, col_span: 2, text: 'Others see this name in their member list. Empty uses the computer name.', class_name: 'ptt_muted_text' });
+            name.addEventListener('change', () => this.api.save_settings(name.value, this.state.hear_self));
+            oc.object_generate('div', { parent: box, row: 5, col: 1, col_span: 2, text: 'TALK KEY', class_name: 'ptt_section' });
+            this.settings_key = oc.object_generate('div', { parent: box, row: 6, col: 1, sticky: 'w', text: state.key_name });
+            oc.object_generate('button', { parent: box, row: 6, col: 2, text: 'Change', class_name: 'ptt_small', events: { click: () => this.on_change_key() } });
+            oc.object_generate('div', { parent: box, row: 7, col: 1, col_span: 2, text: 'Press Change, then a key or a mouse button (middle, right or side). Hold it in any app to talk.', class_name: 'ptt_muted_text' });
+            oc.object_generate('div', { parent: box, row: 8, col: 1, col_span: 2, text: 'SOUND', class_name: 'ptt_section' });
+            let holder = oc.object_generate('div', { parent: box, row: 9, col: 1, col_span: 2, sticky: 'w' });
+            new ToggleSwitch(holder, { label: 'Hear myself while talking', checked: state.hear_self, on_change: on => this.api.save_settings(name.value, on) });
+            oc.object_generate('div', { parent: box, row: 10, col: 1, col_span: 2, text: 'Best with headphones; on speakers it can whistle.', class_name: 'ptt_muted_text' });
+        }, { width: 320 }, () => this.on_settings_closed()).open();
+    }
+
+    /**
+     * Ends key choosing when the settings popup closes.
+     */
+    on_settings_closed() {
+        this.settings_key = null;
+        this.api.cancel_key_choice();
+    }
+
+    /**
+     * Waits for the next key press to become the talk key.
+     */
+    on_change_key() {
+        this.settings_key.textContent = 'Press a key...';
+        this.api.start_key_choice();
+    }
 
     // #region events
     /**
@@ -155,9 +199,38 @@ class PttPage {
      * Takes the next key as the talk key while choosing; keyCode is the Windows virtual key code.
      */
     on_key(e) {
-        if (this.state && this.state.choosing_key) {
+        if (this.state && this.state.choosing_key && e.key !== 'Escape') {
             e.preventDefault();
-            this.api.set_key(e.keyCode, e.key.length === 1 ? e.key.toUpperCase() : e.key);
+            let name = e.key === ' ' ? 'Space' : (e.key.length === 1 ? e.key.toUpperCase() : e.key);
+            this.api.set_key(e.keyCode, name);
+            if (this.settings_key) {
+                this.settings_key.textContent = name;
+            }
+        }
+    }
+
+    /**
+     * Takes a mouse button other than the left one as the talk key while choosing.
+     */
+    on_mouse_key(e) {
+        let mouse_key = PttPage.MOUSE_KEYS[e.button];
+        if (mouse_key && this.state && this.state.choosing_key) {
+            e.preventDefault();
+            e.stopPropagation();
+            this.api.set_key(mouse_key[0], mouse_key[1]);
+            if (this.settings_key) {
+                this.settings_key.textContent = mouse_key[1];
+            }
+        }
+        this.block_side_buttons(e);
+    }
+
+    /**
+     * Stops the side mouse buttons from navigating the page back or forward.
+     */
+    block_side_buttons(e) {
+        if (e.button === 3 || e.button === 4) {
+            e.preventDefault();
         }
     }
 

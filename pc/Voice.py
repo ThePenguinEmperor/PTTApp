@@ -3,7 +3,9 @@ Microphone capture and per-member playback through the Windows waveIn/waveOut AP
 Frames are 40 ms of 8 kHz mu-law, as on the phones. There is no echo cancelling: use a headset.
 """
 
+import math
 import time
+import array
 import ctypes
 import threading
 from ctypes import wintypes
@@ -17,6 +19,7 @@ IDLE_S = 3.0
 _WAVE_MAPPER = 0xFFFFFFFF
 _WHDR_DONE = 1
 _PREBUFFER = bytes(FRAME_BYTES * 2)
+_BEEP_TRACK = "beep"
 _winmm = ctypes.WinDLL("winmm")
 
 
@@ -88,7 +91,15 @@ class Voice:
     # region listening
     def play(self, sender, ulaw):
         """Queues one mu-law frame from a member; a new stream starts with 80 ms of silence against jitter."""
-        pcm = Ulaw.decode(ulaw)
+        self._play_pcm(sender, Ulaw.decode(ulaw))
+
+    def beep(self, starting):
+        """Plays a short high tone when talking starts and a lower one when it stops, like the phone."""
+        hertz = 1200 if starting else 700
+        tone = array.array("h", (int(6000 * math.sin(2 * math.pi * hertz * i / RATE)) for i in range(RATE * 12 // 100)))
+        self._play_pcm(_BEEP_TRACK, tone.tobytes())
+
+    def _play_pcm(self, sender, pcm):
         with self._lock:
             track = self._tracks.get(sender) or self._open_track(sender)
             if track is None:

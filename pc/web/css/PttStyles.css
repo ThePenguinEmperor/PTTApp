@@ -68,6 +68,16 @@ html, body {
     background: #555;
 }
 
+.ptt_section {
+    /* Dimensions */
+    margin-top: 8px;
+    /* Colors */
+    color: var(--accent, #4f8cff);
+    /* Typography */
+    font-size: 12px;
+    font-weight: bold;
+}
+
 .ptt_muted_text {
     /* Colors */
     color: var(--text_muted, #aaa);

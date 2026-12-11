@@ -16,8 +16,7 @@ from Link import LAN, NET
 from Radio import Radio, TICK_S
 
 POLL_S = 0.05
-WIFI_COUNT = 9
-DEFAULT_KEY = (0x77, "F8")
+WIFI_COUNT = 1
 
 
 def resource_path(name):
@@ -31,7 +30,6 @@ class PttApi:
 
     def __init__(self):
         self.radio = Radio()
-        self._key_code, self._key_name = DEFAULT_KEY
         self._choosing_key = False
         self._mouse_down = False
         self._quitting = False
@@ -47,9 +45,10 @@ class PttApi:
         members = [{"id": m["id"], "name": m["name"], "talking": m["talking"], "muted": m["muted"], "me": m["id"] == radio.my_id}
                    for m in radio.members.list(time.time())]
         return {"online": radio.online, "talking": radio.talking, "selected": selected, "saved": current is not None,
-                "choices": ["WiFi channel " + str(n) for n in range(1, WIFI_COUNT + 1)] + [c["name"] for c in radio.channels],
+                "choices": ["WiFi - everyone here"] + ["# " + c["name"] for c in radio.channels],
                 "where": self._where(), "inviting": time.time() < radio.invite_until, "members": members,
-                "key_name": self._key_name, "choosing_key": self._choosing_key,
+                "key_name": radio.settings["key_name"], "choosing_key": self._choosing_key,
+                "name": radio.settings["name"], "shown_name": radio.my_name, "hear_self": radio.settings["hear_self"],
                 "invite": dict(radio.invites[0]) if radio.invites else None}
 
     def choose(self, index):
@@ -99,10 +98,21 @@ class PttApi:
         self._choosing_key = True
         self._mouse_down = False
 
-    def set_key(self, code, name):
-        """Sets the talk key from a Windows virtual key code."""
-        self._key_code, self._key_name = int(code), str(name)
+    def cancel_key_choice(self):
+        """Stops waiting for a new talk key."""
         self._choosing_key = False
+        self._mouse_down = False
+
+    def set_key(self, code, name):
+        """Sets and saves the talk key from a Windows virtual key code."""
+        settings = self.radio.settings
+        self.radio.update_settings(settings["name"], settings["hear_self"], int(code), str(name))
+        self._choosing_key = False
+
+    def save_settings(self, name, hear_self):
+        """Saves this PC's name and the hear yourself option."""
+        settings = self.radio.settings
+        self.radio.update_settings(str(name), bool(hear_self), settings["key_code"], settings["key_name"])
     # endregion page_calls
 
     # region app
@@ -118,11 +128,11 @@ class PttApi:
 
     def _where(self):
         current = self.radio.current_channel()
-        return "Internet: " + current["name"] if current else "WiFi channel " + str(self.radio.channel)
+        return "# " + current["name"] if current else "WiFi"
 
     def _poll_talk(self):
         """Talks while the button is held or the talk key is down anywhere in Windows."""
-        key_down = not self._choosing_key and ctypes.windll.user32.GetAsyncKeyState(self._key_code) & 0x8000
+        key_down = not self._choosing_key and ctypes.windll.user32.GetAsyncKeyState(self.radio.settings["key_code"]) & 0x8000
         if self._mouse_down or key_down:
             self.radio.start_talk()
         else:

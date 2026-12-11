@@ -5,11 +5,11 @@ WiFi channels 1 to 9 use LAN broadcast; saved channels go peer to peer over the 
 
 import time
 import random
-import socket
 
 import Log
 import Packet
 import Channels
+import Settings
 from Link import Link, LAN, NET
 from Voice import Voice
 from Members import Members
@@ -28,7 +28,8 @@ class Radio:
     def __init__(self):
         self.members = Members()
         self.my_id = random.randint(-2 ** 31, 2 ** 31 - 1)
-        self.my_name = socket.gethostname()
+        self.settings = Settings.load()
+        self.my_name = Settings.device_name(self.settings)
         self.channels = Channels.load()
         self.invites = []
         self.invite_until = 0.0
@@ -64,6 +65,18 @@ class Radio:
         self._last_hello = 0.0
         self.tick()
 
+    def update_settings(self, name, hear_self, key_code, key_name):
+        """Saves the settings; a new name is told to the channel at once."""
+        self.settings.update({"name": name.strip(), "hear_self": hear_self, "key_code": key_code, "key_name": key_name})
+        Settings.save(self.settings)
+        new_name = Settings.device_name(self.settings)
+        if new_name != self.my_name:
+            self.my_name = new_name
+            self.members.remove(self.my_id)
+            self._last_hello = 0.0
+            self._announce()
+            self.tick()
+
     def go_offline(self):
         """Leaves the air without quitting: says goodbye, stops talking and forgets the member list."""
         self.stop_talk()
@@ -75,6 +88,7 @@ class Radio:
         """Starts transmitting; ignored while offline."""
         if self.online and not self.talking:
             self.talking = True
+            self._voice.beep(True)
             self._voice.set_talk(True)
 
     def stop_talk(self):
@@ -82,6 +96,7 @@ class Radio:
         if self.talking:
             self.talking = False
             self._voice.set_talk(False)
+            self._voice.beep(False)
 
     def create_channel(self, name):
         """Saves a new channel and joins it; returns it, or None for an empty name."""
@@ -183,6 +198,8 @@ class Radio:
         self.members.heard(self.my_id, time.time())
         if self._link is not None:
             self._link.send(Packet.Packet(Packet.AUDIO, self._channel_byte(), self.my_id, frame))
+        if self.settings["hear_self"]:
+            self._voice.play(self.my_id, frame)
 
     def _on_packet(self, packet):
         if packet.sender == self.my_id:
