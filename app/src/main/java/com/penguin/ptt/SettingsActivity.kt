@@ -1,8 +1,10 @@
 package com.penguin.ptt
 
+import android.Manifest
 import android.app.Activity
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
@@ -16,7 +18,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** Settings: this device's name, volume key help, sound, lock screen button, battery and updates. */
+/** Settings: this device's name, talking, sound and microphone test, lock screen button, battery and updates. */
 class SettingsActivity : Activity() {
 
     private lateinit var lockBox: CheckBox
@@ -26,6 +28,8 @@ class SettingsActivity : Activity() {
     private lateinit var nameField: EditText
     private lateinit var hostField: EditText
     private lateinit var updateText: TextView
+    private lateinit var micText: TextView
+    private val micTest = MicTest { runOnUiThread { micText.text = it } }
     private val redraw = Runnable { showUpdate() }
 
     // region lifecycle
@@ -47,13 +51,19 @@ class SettingsActivity : Activity() {
         root.addView(section("VOLUME KEYS"))
         root.addView(text("Double tap either volume key and hold the second press to talk, from any app, " +
             "while connected. No setup needed. If a music app is playing, it gets the volume keys instead.", 14f, Ui.MUTED))
+        root.addView(section("TALKING"))
+        listOf(Option.TALK_LIMIT, Option.TAP_TALK).forEach { addOption(root, it) }
         root.addView(section("SOUND"))
+        listOf(Option.LOUD, Option.EARPIECE, Option.VIBRATE, Option.SILENT).forEach { addOption(root, it) }
         selfBox = CheckBox(this)
         selfBox.text = "Hear myself while talking"
         selfBox.setTextColor(android.graphics.Color.WHITE)
         selfBox.setOnClickListener { PttService.instance?.hearSelf = selfBox.isChecked }
         root.addView(selfBox)
         root.addView(text("Best with headphones; on the speaker it can whistle.", 14f, Ui.MUTED))
+        root.addView(Ui.button(this, "Test the microphone") { testMic() })
+        micText = text("Speak for 3 seconds and hear how you sound to others.", 14f, Ui.MUTED)
+        root.addView(micText)
         root.addView(section("LOCK SCREEN"))
         lockBox = CheckBox(this)
         lockBox.text = "Talk button on lock screen"
@@ -85,6 +95,7 @@ class SettingsActivity : Activity() {
 
     override fun onPause() {
         updateText.removeCallbacks(redraw)
+        micTest.stop()
         Updater.setHost(this, hostField.text.toString())
         PttService.setDeviceName(this, nameField.text.toString())
         PttService.instance?.nameChanged()
@@ -93,6 +104,28 @@ class SettingsActivity : Activity() {
     // endregion lifecycle
 
     // region views
+    private fun addOption(root: LinearLayout, option: Option) {
+        val box = CheckBox(this)
+        box.text = option.label
+        box.setTextColor(android.graphics.Color.WHITE)
+        box.isChecked = option.isOn(this)
+        box.setOnClickListener {
+            option.set(this, box.isChecked)
+            PttService.instance?.optionsChanged()
+        }
+        root.addView(box)
+        root.addView(text(option.help, 14f, Ui.MUTED))
+    }
+
+    private fun testMic() {
+        val allowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        when {
+            !allowed -> micText.text = "Open PTT and allow the microphone first."
+            PttService.instance?.isVoiceActive() == true -> micText.text = "Wait until nobody talks."
+            else -> micTest.start()
+        }
+    }
+
     private fun addBattery(root: LinearLayout) {
         root.addView(section("BATTERY"))
         root.addView(text("PTT sleeps until someone talks. Let it run in the background, or Android may stop it. " +
@@ -146,7 +179,6 @@ class SettingsActivity : Activity() {
         @Suppress("DEPRECATION")
         return "Version " + info.versionName + " (build " + info.versionCode + "), installed " + installed
     }
-
 
     private fun text(value: String, size: Float, color: Int): TextView {
         val made = TextView(this)

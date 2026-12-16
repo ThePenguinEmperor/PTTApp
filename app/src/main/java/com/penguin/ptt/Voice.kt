@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
  * Talk keeps recording a short tail after release, so the last word is sent.
  * @param onFail called from the microphone thread when nothing can be recorded.
  */
-class Voice(context: Context, private val onFrame: (ByteArray) -> Unit, private val onFail: () -> Unit) {
+class Voice(private val context: Context, private val onFrame: (ByteArray) -> Unit, private val onFail: () -> Unit) {
 
     companion object {
         const val RATE = 8000
@@ -44,6 +44,9 @@ class Voice(context: Context, private val onFrame: (ByteArray) -> Unit, private 
     @Volatile private var recording = false
     @Volatile private var stopAt = Long.MAX_VALUE
     @Volatile private var blocked = false
+    /** Microphone loudness now, 0 to 100. */
+    @Volatile var level = 0
+        private set
 
     // region talking
     /** Starts sending microphone frames; needs RECORD_AUDIO. False when the microphone cannot be opened. */
@@ -91,6 +94,7 @@ class Voice(context: Context, private val onFrame: (ByteArray) -> Unit, private 
                     break
                 }
                 if (size == FRAME_BYTES) {
+                    level = Sound.level(frame)
                     onFrame(Ulaw.encode(frame))
                 }
             }
@@ -102,6 +106,7 @@ class Voice(context: Context, private val onFrame: (ByteArray) -> Unit, private 
         } finally {
             effects.forEach { it.release() }
             record.release()
+            level = 0
             recording = false
         }
     }
@@ -134,7 +139,10 @@ class Voice(context: Context, private val onFrame: (ByteArray) -> Unit, private 
     /** Plays one mu-law frame from a member without blocking the caller. */
     fun play(sender: Int, ulaw: ByteArray) {
         try {
-            player.execute { write(sender, Ulaw.decode(ulaw)) }
+            player.execute {
+                val pcm = Ulaw.decode(ulaw)
+                write(sender, if (Option.LOUD.isOn(context)) Sound.boost(pcm) else pcm)
+            }
         } catch (e: RejectedExecutionException) {
             Log.e(TAG, "player closed")
         }

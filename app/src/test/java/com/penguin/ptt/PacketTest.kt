@@ -56,5 +56,11 @@ class PacketTest {
         val data = Packet(Packet.PROBE, 1, 3, "Al".toByteArray()).encode()
         assertEquals(Packet.PROBE, Packet.decode(data, data.size)!!.type)
     }
+
+    @Test
+    fun callIsAccepted() {
+        val data = Packet(Packet.CALL, 1, 3, "Al".toByteArray()).encode()
+        assertEquals(Packet.CALL, Packet.decode(data, data.size)!!.type)
+    }
     // endregion cases
 }

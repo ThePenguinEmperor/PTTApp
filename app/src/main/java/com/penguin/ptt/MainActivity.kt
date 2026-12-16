@@ -31,6 +31,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val WIFI_CHANNELS = 1
+        private const val LEVEL_MS = 80L
+        private const val RING_DP = 18
         private val BACKGROUND = Color.rgb(16, 20, 24)
         private val CARD = Color.rgb(28, 34, 40)
         private val MUTED = Color.rgb(140, 150, 160)
@@ -49,6 +51,9 @@ class MainActivity : Activity() {
     private lateinit var leaveButton: Button
     private lateinit var renameButton: Button
     private lateinit var powerButton: Button
+    private lateinit var callButton: Button
+    private lateinit var silentButton: Button
+    private val redrawTalk = Runnable { showTalk() }
     private lateinit var body: LinearLayout
     private lateinit var talkButton: Button
     private lateinit var rows: ArrayAdapter<Member>
@@ -89,6 +94,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         open = false
+        talkButton.removeCallbacks(redrawTalk)
         PttService.instance?.watch(null)
         super.onPause()
     }
@@ -160,7 +166,14 @@ class MainActivity : Activity() {
         membersLabel.text = "MEMBERS"
         membersLabel.setTextColor(MUTED)
         membersLabel.textSize = 12f
-        membersLabel.setPadding(dp(4), dp(16), 0, dp(6))
+        callButton = button("Call everyone") { PttService.instance?.call() }
+        silentButton = button("Silent") { toggleSilent() }
+        val membersHeader = LinearLayout(this)
+        membersHeader.gravity = Gravity.CENTER_VERTICAL
+        membersHeader.setPadding(dp(4), dp(6), 0, 0)
+        membersHeader.addView(membersLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        membersHeader.addView(callButton)
+        membersHeader.addView(silentButton)
         rows = MemberAdapter()
         val list = ListView(this)
         list.adapter = rows
@@ -179,7 +192,7 @@ class MainActivity : Activity() {
         talkParams.topMargin = dp(20)
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
         body.addView(channelCard)
-        body.addView(membersLabel)
+        body.addView(membersHeader)
         body.addView(listCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         body.addView(talkButton, talkParams)
         root.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -236,16 +249,34 @@ class MainActivity : Activity() {
         inviteButton.isEnabled = !service.isInviting()
         inviteButton.text = if (service.isInviting()) "Inviting..." else "Invite nearby"
         info.text = if (inSaved) "Private channel. Works on WiFi and mobile data." else "Open to everyone on this WiFi. Double tap a volume key and hold to talk."
+        callButton.isEnabled = service.canCall()
+        callButton.setTextColor(if (service.canCall()) ACCENT else MUTED)
+        silentButton.text = if (Option.SILENT.isOn(this)) "Silent: on" else "Silent: off"
+        showTalk()
+        val problem = service.status()
+        status.text = problem
+        status.visibility = if (problem.isEmpty()) View.INVISIBLE else View.VISIBLE
+        showMembers(service)
+        showInvite(service)
+    }
+
+    /** Draws the talk button; while talking its ring follows the microphone, so it redraws itself. */
+    private fun showTalk() {
+        val service = PttService.instance ?: return
         val circle = GradientDrawable()
         circle.shape = GradientDrawable.OVAL
         circle.setColor(if (service.talking) LIVE else IDLE)
+        circle.setStroke(dp(RING_DP) * service.micLevel() / 100, Color.rgb(255, 171, 145))
         talkButton.background = circle
-        talkButton.text = if (service.talking) "TALKING" else "HOLD\nTO TALK"
-        val problem = service.status()
-        status.text = problem
-        status.visibility = if (problem.isEmpty()) View.GONE else View.VISIBLE
-        showMembers(service)
-        showInvite(service)
+        talkButton.text = when {
+            service.talking -> service.talkLabel()
+            Option.TAP_TALK.isOn(this) -> "TAP\nTO TALK"
+            else -> "HOLD\nTO TALK"
+        }
+        talkButton.removeCallbacks(redrawTalk)
+        if (open && service.talking) {
+            talkButton.postDelayed(redrawTalk, LEVEL_MS)
+        }
     }
 
     private fun showMembers(service: PttService) {
@@ -330,6 +361,12 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun toggleSilent() {
+        val silent = Option.SILENT.isOn(this)
+        Option.SILENT.set(this, !silent)
+        PttService.instance?.optionsChanged()
+    }
+
     private fun onPower() {
         val service = PttService.instance
         if (service != null) {
@@ -349,6 +386,10 @@ class MainActivity : Activity() {
 
     private fun onTalkTouch(event: MotionEvent): Boolean {
         val service = PttService.instance ?: return false
+        if (Option.TAP_TALK.isOn(this)) {
+            if (event.action == MotionEvent.ACTION_DOWN) service.toggleTalk()
+            return true
+        }
         when (event.action) {
             MotionEvent.ACTION_DOWN -> service.startTalk()
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> service.stopTalk()

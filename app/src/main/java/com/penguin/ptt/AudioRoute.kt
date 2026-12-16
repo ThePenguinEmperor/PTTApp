@@ -11,10 +11,10 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * Call mode while someone talks: picks a connected headset before the speaker, lowers other apps' sound,
+ * Call mode while someone talks: picks a connected headset before the speaker or earpiece, lowers other apps' sound,
  * and stays away while the phone is in a real call.
  */
-class AudioRoute(context: Context) {
+class AudioRoute(private val context: Context) {
 
     companion object {
         private val HEADSETS = listOf(
@@ -88,10 +88,11 @@ class AudioRoute(context: Context) {
 
     @Suppress("DEPRECATION")
     private fun route() {
+        val ear = Option.EARPIECE.isOn(context)
         if (Build.VERSION.SDK_INT >= 31) {
             val found = audio.availableCommunicationDevices
             val best = HEADSETS.firstNotNullOfOrNull { type -> found.firstOrNull { it.type == type } }
-                ?: found.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                ?: found.firstOrNull { it.type == if (ear) AudioDeviceInfo.TYPE_BUILTIN_EARPIECE else AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
             if (best != null && audio.communicationDevice?.id != best.id) audio.setCommunicationDevice(best)
             return
         }
@@ -99,7 +100,7 @@ class AudioRoute(context: Context) {
         val wired = types.any { it in HEADSETS && it != AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
         val bluetooth = !wired && AudioDeviceInfo.TYPE_BLUETOOTH_SCO in types
         if (bluetooth) audio.startBluetoothSco() else audio.stopBluetoothSco()
-        audio.isSpeakerphoneOn = !wired && !bluetooth
+        audio.isSpeakerphoneOn = !wired && !bluetooth && !ear
     }
     // endregion mode
 }

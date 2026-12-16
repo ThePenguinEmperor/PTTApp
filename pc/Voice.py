@@ -112,6 +112,12 @@ class Voice:
         tone = array.array("h", (int(6000 * math.sin(2 * math.pi * hertz * i / RATE)) for i in range(RATE * 12 // 100)))
         self._play_pcm(_BEEP_TRACK, tone.tobytes())
 
+    def ring(self):
+        """Plays three short double tones when someone calls."""
+        part = RATE // 10
+        tone = [int(8000 * math.sin(2 * math.pi * (900 if i < part else 1300) * i / RATE)) for i in range(part * 2)]
+        self._play_pcm(_BEEP_TRACK, array.array("h", (tone + [0] * part * 3) * 3).tobytes())
+
     def _play_pcm(self, sender, pcm):
         with self._lock:
             track = self._tracks.get(sender) or self._open_track(sender)

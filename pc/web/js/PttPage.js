@@ -43,7 +43,8 @@ class PttPage {
         this.key_label = oc.object_generate('div', { parent: 'ptt_app', row: 3, col: 1, sticky: 'w', class_name: 'ptt_muted_text' });
         this.online_button = oc.object_generate('button', { parent: 'ptt_app', row: 3, col: 2, class_name: 'ptt_small', events: { click: () => this.on_online() } });
         oc.object_generate('button', { parent: 'ptt_app', row: 3, col: 3, text: 'Settings', class_name: 'ptt_small', events: { click: () => this.open_settings() } });
-        this.status_label = oc.object_generate('div', { parent: 'ptt_app', row: 4, col: 1, col_span: 3, sticky: 'w', class_name: 'ptt_muted_text' });
+        this.status_label = oc.object_generate('div', { parent: 'ptt_app', row: 4, col: 1, col_span: 2, sticky: 'w', class_name: 'ptt_muted_text' });
+        this.call_button = oc.object_generate('button', { parent: 'ptt_app', row: 4, col: 3, text: 'Call all', class_name: 'ptt_small', events: { click: () => this.api.call() } });
         this.member_list = oc.object_generate('div', { parent: 'ptt_app', row: 5, col: 1, col_span: 3, sticky: 'nsew', class_name: 'ptt_members' });
     }
 
@@ -60,8 +61,9 @@ class PttPage {
         this.talk_button.disabled = !state.online;
         this.key_label.textContent = state.choosing_key ? 'Press a key...' : 'Hold ' + state.key_name + ' in any app to talk';
         this.online_button.textContent = state.online ? 'Disconnect' : 'Connect';
+        this.call_button.disabled = !state.online;
         this.status_label.textContent = state.online
-            ? state.where + ' - ' + state.members.length + ' online' + (state.inviting ? ' - inviting nearby' : '')
+            ? state.notice || state.where + ' - ' + state.members.length + ' online' + (state.inviting ? ' - inviting nearby' : '')
             : 'Offline - press Connect';
         this.render_members(state.members);
         if (state.invite && state.invite.key !== this.asked_invite) {

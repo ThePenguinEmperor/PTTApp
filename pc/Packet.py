@@ -7,13 +7,14 @@ AUDIO = 2
 BYE = 3
 INVITE = 4
 PROBE = 5
+CALL = 6
 HEADER = 7
 MAGIC = 0x50
 _FORMAT = ">Bbbi"
 
 
 class Packet:
-    """One UDP datagram. Body: sender name for HELLO and PROBE (which asks for a HELLO back), mu-law audio for AUDIO, empty for BYE, "key|channel name|sender name" for INVITE."""
+    """One UDP datagram. Body: sender name for HELLO and PROBE (which asks for a HELLO back) and CALL (which rings everyone), mu-law audio for AUDIO, empty for BYE, "key|channel name|sender name" for INVITE."""
 
     def __init__(self, kind, channel, sender, body=b""):
         self.kind = kind
@@ -33,7 +34,7 @@ class Packet:
         if len(data) < HEADER or data[0] != MAGIC:
             return None
         magic, kind, channel, sender = struct.unpack_from(_FORMAT, data)
-        if kind not in (HELLO, AUDIO, BYE, INVITE, PROBE):
+        if kind not in (HELLO, AUDIO, BYE, INVITE, PROBE, CALL):
             return None
         return Packet(kind, channel, sender, bytes(data[HEADER:]))
     # endregion codec

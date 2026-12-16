@@ -26,6 +26,9 @@ MEMBER_TIMEOUT_S = 150.0
 ANSWER_S = 5.0
 INVITE_SWEEP_S = 20.0
 INVITE_S = 60.0
+CALL_S = 5.0
+RING_S = 3.0
+NOTICE_S = 8.0
 
 
 class Radio:
@@ -45,6 +48,10 @@ class Radio:
         self.net_key = ""
         self.talking = False
         self.online = False
+        self._notice = ""
+        self._notice_until = 0.0
+        self._last_call = 0.0
+        self._last_ring = 0.0
         self._voice = Voice(self._send_audio)
         self._link = None
         self._relay = Relay()
@@ -121,6 +128,19 @@ class Radio:
             self.talking = False
             self._voice.set_talk(False)
             self._voice.beep(False)
+
+    def call(self):
+        """Rings everyone on the channel; not again within CALL_S."""
+        now = time.time()
+        if self._link is None or now - self._last_call < CALL_S:
+            return
+        self._last_call = now
+        self._link.send(Packet.Packet(Packet.CALL, self._channel_byte(), self.my_id, self.my_name.encode("utf-8")))
+        self._show("Calling everyone on this channel")
+
+    def notice(self):
+        """A short message to show now, or an empty string."""
+        return self._notice if time.time() < self._notice_until else ""
 
     def create_channel(self, name):
         """Saves a new channel and joins it; returns it, or None for an empty name."""
@@ -277,10 +297,26 @@ class Radio:
             self.members.heard(packet.sender, now)
             if not self.members.is_muted(packet.sender):
                 self._voice.play(packet.sender, packet.body)
+        elif packet.kind == Packet.CALL:
+            self._on_call(packet, now)
         elif packet.kind == Packet.BYE:
             self.members.remove(packet.sender)
             if self._link is not None:
                 self._link.remove_peer(packet.sender)
+
+    def _on_call(self, packet, now):
+        """Rings for a CALL; it may arrive twice, as a broadcast and directly."""
+        name = packet.body.decode("utf-8", "replace")
+        self.members.seen(packet.sender, name, now)
+        if self.members.is_muted(packet.sender) or now - self._last_ring < RING_S:
+            return
+        self._last_ring = now
+        self._show(name + " is calling")
+        self._voice.ring()
+
+    def _show(self, text):
+        self._notice = text
+        self._notice_until = time.time() + NOTICE_S
 
     def _on_invite(self, body):
         """Queues an invite for the screen unless the channel is saved, already offered or declined."""

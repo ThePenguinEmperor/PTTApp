@@ -39,13 +39,14 @@ class PttService : Service() {
         const val MEMBER_TIMEOUT_MS = 40000L
         const val ANSWER_MS = 5000L
         const val INVITE_MS = 60000L
-        const val TALK_LIMIT_MS = 120000L
+        const val CALL_MS = 5000L
         const val FROM_APP = "from_app"
         private const val VOICE_HOLD_MS = 5000L
         private const val SWEEP_MS = 600000L
         private const val INVITE_SWEEP_MS = 20000L
         private const val STUN_MS = 300000L
         private const val PROBLEM_MS = 8000L
+        private const val RING_MS = 3000L
         private const val RECONNECT_ID = 2
         private const val NOTE_ID = 1
         private const val NOTE_CHANNEL = "ptt"
@@ -120,6 +121,11 @@ class PttService : Service() {
     private lateinit var voice: Voice
     private lateinit var power: Power
     private val talkLimit = Runnable { onTalkLimit() }
+    private val talkWarning = Runnable { onTalkWarning() }
+    private var limited = false
+    private var talkStart = 0L
+    private var lastCall = 0L
+    private var lastRing = 0L
     @Volatile private var link: Link? = null
     private var network: NetworkWatch? = null
     private var keys: VolumeKeys? = null
@@ -177,6 +183,7 @@ class PttService : Service() {
     override fun onDestroy() {
         main.removeCallbacks(tick)
         main.removeCallbacks(talkLimit)
+        main.removeCallbacks(talkWarning)
         keys?.close()
         network?.close()
         disconnect()
@@ -252,7 +259,12 @@ class PttService : Service() {
         lastVoice = System.currentTimeMillis()
         beep(ToneGenerator.TONE_PROP_BEEP)
         vibrate(longArrayOf(0, 35))
-        main.postDelayed(talkLimit, TALK_LIMIT_MS)
+        talkStart = lastVoice
+        limited = Option.TALK_LIMIT.isOn(this)
+        if (limited) {
+            main.postDelayed(talkWarning, TalkClock.LIMIT_MS - TalkClock.WARN_MS)
+            main.postDelayed(talkLimit, TalkClock.LIMIT_MS)
+        }
         if (mode == Link.NET && members.list(lastVoice).size < 2) announce()
         onTick()
     }
@@ -338,10 +350,50 @@ class PttService : Service() {
             talking = false
             lastVoice = System.currentTimeMillis()
             main.removeCallbacks(talkLimit)
+            main.removeCallbacks(talkWarning)
             voice.stopTalk()
             beep(ToneGenerator.TONE_PROP_ACK)
             changed()
         }
+    }
+
+    /** What the talk button shows while talking. */
+    fun talkLabel(): String {
+        val talked = System.currentTimeMillis() - talkStart
+        return TalkClock.label(talked, limited)
+    }
+
+    /** Microphone loudness now, 0 to 100. */
+    fun micLevel(): Int {
+        return if (talking) voice.level else 0
+    }
+
+    /** True when everyone can be called; not again within CALL_MS. */
+    fun canCall(): Boolean {
+        val passed = System.currentTimeMillis() - lastCall
+        return passed >= CALL_MS
+    }
+
+    /** Rings everyone on the channel. */
+    fun call() {
+        if (!canCall()) {
+            return
+        }
+        lastCall = System.currentTimeMillis()
+        link?.send(Packet(Packet.CALL, channelByte(), myId, myName.toByteArray(Charsets.UTF_8)))
+        beep(ToneGenerator.TONE_PROP_BEEP2)
+        show("Calling everyone on this channel")
+        main.postDelayed({ changed() }, CALL_MS + 100)
+    }
+
+    /** Shows a changed Option on the screen and in the notification. */
+    fun optionsChanged() {
+        changed()
+    }
+
+    private fun onTalkWarning() {
+        beep(ToneGenerator.TONE_PROP_BEEP2)
+        vibrate(longArrayOf(0, 40, 80, 40))
     }
 
     private fun onTalkLimit() {
@@ -355,12 +407,36 @@ class PttService : Service() {
     }
 
     private fun fail(reason: String) {
-        problem = reason
-        problemUntil = System.currentTimeMillis() + PROBLEM_MS
         beep(ToneGenerator.TONE_PROP_NACK)
         vibrate(longArrayOf(0, 60, 80, 60))
+        show(reason)
+    }
+
+    /** Shows a short message on the screen and in the notification for PROBLEM_MS. */
+    private fun show(text: String) {
+        problem = text
+        problemUntil = System.currentTimeMillis() + PROBLEM_MS
         main.postDelayed({ changed() }, PROBLEM_MS + 100)
         changed()
+    }
+
+    /** Rings for a CALL; it may arrive twice, as a broadcast and directly. */
+    private fun onCall(packet: Packet) {
+        val now = System.currentTimeMillis()
+        val name = String(packet.body, Charsets.UTF_8)
+        members.seen(packet.sender, name, now)
+        if (isMuted(packet.sender) || now - lastRing < RING_MS) {
+            return
+        }
+        lastRing = now
+        power.blink(RING_MS)
+        main.post {
+            show("$name is calling")
+            vibrate(longArrayOf(0, 300, 200, 300, 200, 300))
+            if (!Option.SILENT.isOn(this) && !voice.isBusy()) {
+                for (step in 0..2) main.postDelayed({ beep(ToneGenerator.TONE_PROP_BEEP2) }, step * 500L)
+            }
+        }
     }
 
     /** Saved channels, kept on the phone until left. */
@@ -596,7 +672,9 @@ class PttService : Service() {
             main.post { onTick() }
         }
         members.heard(packet.sender, now)
-        if (!isMuted(packet.sender)) voice.play(packet.sender, packet.body)
+        val heard = !isMuted(packet.sender)
+        if (heard && quiet && Option.VIBRATE.isOn(this)) vibrate(longArrayOf(0, 60))
+        if (heard && !Option.SILENT.isOn(this)) voice.play(packet.sender, packet.body)
         if (!wasTalking) changed()
     }
 
@@ -617,6 +695,7 @@ class PttService : Service() {
                 link?.reply(packet.sender, hello())
             }
             Packet.AUDIO -> onAudio(packet, now)
+            Packet.CALL -> onCall(packet)
             Packet.BYE -> {
                 members.remove(packet.sender)
                 link?.removePeer(packet.sender)
@@ -718,6 +797,7 @@ class PttService : Service() {
             offered != null -> "Invite to " + offered.name + " from " + inviteFrom + " - open to answer"
             status().isNotEmpty() -> status()
             talker != null -> channelLabel() + " - " + talker + " is talking"
+            Option.SILENT.isOn(this) -> channelLabel() + " - silent"
             else -> channelLabel() + " - listening"
         }
     }

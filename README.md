@@ -23,7 +23,13 @@ Private channels also work over mobile data, directly phone to phone.
 - **Low battery:** while nobody talks it runs no timer and keeps nothing awake; an incoming voice wakes the phone.
 - **Headsets and calls:** uses a connected headset, lowers other sound while someone talks, and stays quiet in phone calls.
 - **Clear voice:** noise suppression, automatic gain, and playback that adapts to a poor network.
-- **Talk limit:** stops after 2 minutes, so a stuck button does not block the channel.
+- **Talk limit:** stops after 2 minutes, with a warning 10 s before. Switch it off in Settings.
+- **Call everyone:** rings all phones and PCs on the channel.
+- **Live microphone ring:** the talk button shows how loud you are and how long you have talked.
+- **Silent mode:** nothing plays; you still see who talks, and calls only vibrate.
+- **Your way to listen:** louder voices, the earpiece instead of the speaker, or a vibration when someone starts talking.
+- **Microphone test:** hear yourself as others do.
+- **Quick settings tile:** turns PTT on or off.
 - **Minimal screen:** channel picker, push to talk button, and members sorted by last talker.
   A green dot shows who is talking now. Tap a member to mute or unmute them on your phone.
 - **Updates over the air:** the PC app offers the newest build over WiFi, Tailscale or USB. The phone checks when opened and every 6 hours.
@@ -45,6 +51,11 @@ so the system does not stop it in the background.
 |---|---|
 | Talk from the app | Hold **PUSH TO TALK** |
 | Talk from any app | Double tap a volume key within 0.5 s and hold the second press |
+| Tap instead of holding | **Settings**, **Tap to talk** (the round button only) |
+| Call everyone | Press **Call everyone**. Others hear a ring and see your name |
+| Silence everyone | Press **Silent: off** so it shows on |
+| Test the microphone | **Settings**, **Test the microphone** |
+| Quick settings | Edit the quick settings panel and add the **PTT** tile |
 | Mute a member | Tap them in the list (red dot); tap again to unmute. Forgotten on channel change or restart |
 | Change the volume | Press the volume keys as usual |
 | Hear yourself | **Settings**, **Hear myself while talking** (use headphones) |
@@ -86,6 +97,9 @@ so the system does not stop it in the background.
 | The open channel through the PC | `Tunnel.kt`, `NetworkWatch.kt` |
 | Battery: when to wake, locks | `Cadence.kt`, `Power.kt` |
 | Headset, calls, playback timing | `AudioRoute.kt`, `Jitter.kt` |
+| On/off choices in Settings | `Option.kt` |
+| Loudness, talk time, microphone test | `Sound.kt`, `TalkClock.kt`, `MicTest.kt` |
+| Quick settings tile | `PttTile.kt` |
 | Restart after reboot or update | `SystemEvents.kt` |
 | Over the air updates | `Updater.kt`, `UpdateJob.kt`, `tools/PublishPhone.ps1`, `pc/OtaServer.py` |
 

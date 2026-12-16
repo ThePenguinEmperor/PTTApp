@@ -49,7 +49,7 @@ class PttApi:
                    for m in radio.members.list(time.time())]
         return {"online": radio.online, "talking": radio.talking, "selected": selected, "saved": current is not None,
                 "choices": ["WiFi - everyone here"] + ["# " + c["name"] for c in radio.channels],
-                "where": self._where(), "inviting": time.time() < radio.invite_until, "members": members,
+                "where": self._where(), "notice": radio.notice(), "inviting": time.time() < radio.invite_until, "members": members,
                 "key_name": radio.settings["key_name"], "choosing_key": self._choosing_key,
                 "name": radio.settings["name"], "shown_name": radio.my_name, "hear_self": radio.settings["hear_self"],
                 "invite": dict(radio.invites[0]) if radio.invites else None}
@@ -64,6 +64,10 @@ class PttApi:
     def create_channel(self, name):
         """Saves a new private channel and joins it."""
         self.radio.create_channel(name)
+
+    def call(self):
+        """Rings everyone on the channel."""
+        self.radio.call()
 
     def invite(self):
         """Broadcasts invites to the current private channel for 60 s."""

@@ -20,6 +20,7 @@ Use a headset: the PC has no echo cancelling, so speakers would feed back into t
 | Action | How |
 |---|---|
 | Talk | Hold **PUSH TO TALK**, or hold the talk key (**F8** by default) in any app. A beep marks start and end |
+| Call everyone | Press **Call all**. Phones and PCs on the channel ring and show your name |
 | Settings | **Settings**: your name, the talk key, and hear yourself while talking. Saved for next time |
 | Change the talk key | **Settings**, **Change**, then press a key or a mouse button (middle, right or side) |
 | WiFi | **WiFi - everyone here** is the one open channel for everyone on this network |
