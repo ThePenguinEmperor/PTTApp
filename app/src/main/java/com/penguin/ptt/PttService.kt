@@ -1,5 +1,6 @@
 package com.penguin.ptt
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,35 +8,45 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.ToneGenerator
-import android.net.wifi.WifiManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.Settings
 import android.util.Log
-import java.net.SocketException
+import java.io.IOException
 import kotlin.random.Random
 
 /**
- * Foreground service that keeps the channel alive in the background:
- * network link, voice, member table and the hello timer.
- * Private channels send a hello only every 25 s, to keep NAT open with little data.
- * Nothing is saved; a restart starts clean on channel 1.
+ * Foreground service that keeps the channel alive in the background: network link, voice and member table.
+ * While idle it runs no timer and holds no lock; incoming packets wake the phone. Members are asked to answer
+ * only while the screen is watched. Private channels keep NAT open every 25 s, only while a far member is there.
+ * The WiFi channel uses the WiFi itself, or the PC app when the WiFi is out of reach, never both.
+ * Only the last channel is saved, never people.
  */
 class PttService : Service() {
 
     companion object {
-        const val TICK_MS = 1000L
-        const val NET_HELLO_MS = 25000L
-        const val LAN_TIMEOUT_MS = 6000L
-        const val NET_TIMEOUT_MS = 60000L
+        const val PROBE_MS = 15000L
+        const val MEMBER_TIMEOUT_MS = 40000L
+        const val ANSWER_MS = 5000L
         const val INVITE_MS = 60000L
+        const val TALK_LIMIT_MS = 120000L
+        const val FROM_APP = "from_app"
+        private const val VOICE_HOLD_MS = 5000L
+        private const val SWEEP_MS = 600000L
+        private const val INVITE_SWEEP_MS = 20000L
+        private const val STUN_MS = 300000L
+        private const val PROBLEM_MS = 8000L
+        private const val RECONNECT_ID = 2
         private const val NOTE_ID = 1
         private const val NOTE_CHANNEL = "ptt"
         private const val LOCK_CHANNEL = "ptt_lock"
@@ -61,6 +72,28 @@ class PttService : Service() {
             context.getSharedPreferences("ptt", Context.MODE_PRIVATE).edit().putString("name", name.trim().replace('|', ' ')).apply()
         }
 
+        /** Starts the service, unless the user disconnected or the microphone is not allowed. */
+        fun start(context: Context, fromApp: Boolean) {
+            val allowed = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (allowed && isOnline(context)) {
+                context.startForegroundService(Intent(context, PttService::class.java).putExtra(FROM_APP, fromApp))
+            }
+        }
+
+        /** Asks the user to open the app, for when Android does not let it restart by itself. */
+        fun askReconnect(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(NOTE_CHANNEL, "Push to talk", NotificationManager.IMPORTANCE_LOW))
+            val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            manager.notify(RECONNECT_ID, Notification.Builder(context, NOTE_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("PTT is off")
+                .setContentText("Tap to connect again")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build())
+        }
+
         /** The running service, or null. */
         @Volatile var instance: PttService? = null
     }
@@ -77,21 +110,33 @@ class PttService : Service() {
         private set
     var inviteFrom = ""
         private set
-    var talking = false
+    @Volatile var talking = false
         private set
 
-    /** Called on the main thread whenever the screen should refresh. */
-    var onChange: (() -> Unit)? = null
-
+    private var onChange: (() -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
     private val tick = Runnable { onTick() }
     private lateinit var myName: String
     private lateinit var voice: Voice
-    private lateinit var locks: List<Any>
-    private var link: Link? = null
+    private lateinit var power: Power
+    private val talkLimit = Runnable { onTalkLimit() }
+    @Volatile private var link: Link? = null
+    private var network: NetworkWatch? = null
     private var keys: VolumeKeys? = null
-    private var rendezvous: Rendezvous? = null
-    private var lastHello = 0L
+    @Volatile private var rendezvous: Rendezvous? = null
+    private var micReady = false
+    @Volatile private var lastVoice = 0L
+    private var lastProbe = 0L
+    private var lastSweep = 0L
+    private var lastKeep = 0L
+    private var lastStun = 0L
+    private var problem = ""
+    private var problemUntil = 0L
+    private var shownText = ""
+    private var lanBlocked = false
+    private var tunnel: Tunnel? = null
+    @Volatile var bypass: Network? = null
+        private set
     private val muted = HashSet<Int>()
     private var inviteUntil = 0L
 
@@ -100,14 +145,28 @@ class PttService : Service() {
         super.onCreate()
         instance = this
         myName = deviceName(this)
-        voice = Voice(this) { sendAudio(it) }
-        locks = takeLocks()
-        startInForeground()
+        voice = Voice(this, { sendAudio(it) }, { main.post { onMicFail() } })
+        power = Power(this)
+        makeNoteChannels()
         keys = VolumeKeys(this, this)
-        connect(Link.LAN, 1, null)
+        network = NetworkWatch(this) { onNetworkChanged() }
+        val last = getSharedPreferences("ptt", MODE_PRIVATE).getString("last_channel", "")
+        val known = channels().firstOrNull { it.key == last }
+        if (known != null) connect(Link.NET, 0, known) else connect(Link.LAN, 1, null)
     }
 
+    /** Android lets the microphone work only after a start from the open app, so micReady follows that. */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        micReady = micReady || Build.VERSION.SDK_INT < 30 || intent?.getBooleanExtra(FROM_APP, false) == true
+        try {
+            startInForeground()
+        } catch (e: RuntimeException) {
+            Log.e("PttService", "foreground: " + e.message)
+            getSystemService(NotificationManager::class.java).cancel(NOTE_ID)
+            askReconnect(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 
@@ -117,10 +176,12 @@ class PttService : Service() {
 
     override fun onDestroy() {
         main.removeCallbacks(tick)
+        main.removeCallbacks(talkLimit)
         keys?.close()
+        network?.close()
         disconnect()
         voice.close()
-        releaseLocks()
+        power.close()
         instance = null
         onChange?.invoke()
         PttWidget.update(this)
@@ -141,28 +202,76 @@ class PttService : Service() {
         inviteUntil = 0L
         members.clear()
         synchronized(muted) { muted.clear() }
-        members.timeoutMs = if (mode == Link.LAN) LAN_TIMEOUT_MS else NET_TIMEOUT_MS
-        link = try {
-            Link(mode, { onPacket(it) }, { announce() })
-        } catch (e: SocketException) {
-            Log.e("PttService", "link: " + e.message)
-            null
-        }
+        getSharedPreferences("ptt", MODE_PRIVATE).edit().putString("last_channel", newSaved?.key ?: "").apply()
+        openLink()
         if (mode == Link.NET && newSaved != null) {
             rendezvous = Rendezvous(newSaved.key) { onAnnounce(it) }
             announce()
         }
-        lastHello = 0L
+        lastStun = System.currentTimeMillis()
+        findMembers()
         onTick()
     }
 
-    /** Starts transmitting. */
+    /**
+     * Connects or disconnects the app screen; members are asked to answer only while it is connected.
+     * @param callback called on the main thread whenever the screen should refresh, or null when it closes.
+     */
+    fun watch(callback: (() -> Unit)?) {
+        val opened = callback != null && onChange == null
+        onChange = callback
+        val now = System.currentTimeMillis()
+        members.timeoutMs = if (callback != null) MEMBER_TIMEOUT_MS else Long.MAX_VALUE / 2
+        if (opened) {
+            tunnel?.retry()
+            members.grace(now, ANSWER_MS)
+            lastProbe = 0L
+            if (mode == Link.NET && link?.hasFarPeers() != true) announce()
+            if (mode == Link.LAN && now - lastSweep > SWEEP_MS) findMembers()
+        }
+        onTick()
+    }
+
+    /** Starts transmitting, or shows why it cannot. */
     fun startTalk() {
-        if (!talking) {
-            talking = true
-            beep(ToneGenerator.TONE_PROP_BEEP)
-            voice.startTalk()
-            changed()
+        if (talking) {
+            return
+        }
+        val reason = when {
+            voice.isBusy() -> "Not while a call is on"
+            !micReady -> "Open PTT once to talk"
+            tunnel?.isUp() == false -> "No WiFi, and the PC was not found"
+            !voice.startTalk() -> "The microphone is not available"
+            else -> ""
+        }
+        if (reason.isNotEmpty()) {
+            fail(reason)
+            return
+        }
+        talking = true
+        lastVoice = System.currentTimeMillis()
+        beep(ToneGenerator.TONE_PROP_BEEP)
+        vibrate(longArrayOf(0, 35))
+        main.postDelayed(talkLimit, TALK_LIMIT_MS)
+        if (mode == Link.NET && members.list(lastVoice).size < 2) announce()
+        onTick()
+    }
+
+    /** True while anyone talks or did so seconds ago. */
+    fun isVoiceActive(): Boolean {
+        val silence = System.currentTimeMillis() - lastVoice
+        return talking || silence < VOICE_HOLD_MS
+    }
+
+    /** What the user should know now: a problem, no network, or an empty string. */
+    fun status(): String {
+        return when {
+            System.currentTimeMillis() < problemUntil -> problem
+            link == null -> "The network port is in use by another app"
+            tunnel?.isUp() != false -> ""
+            lanBlocked -> "A VPN blocks the WiFi channel, and the PC app was not found. Open PTT on the PC, or turn the VPN off."
+            mode == Link.LAN -> "No WiFi, and the PC app was not found. Join a WiFi network or pick a private channel."
+            else -> ""
         }
     }
 
@@ -177,7 +286,7 @@ class PttService : Service() {
         if (name != myName) {
             myName = name
             members.remove(myId)
-            lastHello = 0L
+            link?.send(hello())
             announce()
             onTick()
         }
@@ -193,7 +302,11 @@ class PttService : Service() {
 
     /** Short name of where this phone is talking now. */
     fun channelLabel(): String {
-        return if (mode == Link.NET) saved?.name ?: "" else "WiFi"
+        return when {
+            mode == Link.NET -> saved?.name ?: ""
+            tunnel != null -> "WiFi through the PC"
+            else -> "WiFi"
+        }
     }
 
     /** Plays your own voice back while talking, kept as a setting. */
@@ -201,6 +314,14 @@ class PttService : Service() {
         get() = getSharedPreferences("ptt", MODE_PRIVATE).getBoolean("hear_self", false)
         set(value) {
             getSharedPreferences("ptt", MODE_PRIVATE).edit().putBoolean("hear_self", value).apply()
+        }
+
+    /** Keeps CPU and WiFi awake all the time, kept as a setting; for phones that miss calls while asleep. */
+    var alwaysReady: Boolean
+        get() = getSharedPreferences("ptt", MODE_PRIVATE).getBoolean("always_ready", false)
+        set(value) {
+            getSharedPreferences("ptt", MODE_PRIVATE).edit().putBoolean("always_ready", value).apply()
+            onTick()
         }
 
     /** Optional talk button on the lock screen, kept as a setting. */
@@ -215,10 +336,31 @@ class PttService : Service() {
     fun stopTalk() {
         if (talking) {
             talking = false
+            lastVoice = System.currentTimeMillis()
+            main.removeCallbacks(talkLimit)
             voice.stopTalk()
             beep(ToneGenerator.TONE_PROP_ACK)
             changed()
         }
+    }
+
+    private fun onTalkLimit() {
+        stopTalk()
+        fail("Stopped after 2 minutes of talking")
+    }
+
+    private fun onMicFail() {
+        stopTalk()
+        fail("The microphone is blocked. Open PTT and try again.")
+    }
+
+    private fun fail(reason: String) {
+        problem = reason
+        problemUntil = System.currentTimeMillis() + PROBLEM_MS
+        beep(ToneGenerator.TONE_PROP_NACK)
+        vibrate(longArrayOf(0, 60, 80, 60))
+        main.postDelayed({ changed() }, PROBLEM_MS + 100)
+        changed()
     }
 
     /** Saved channels, kept on the phone until left. */
@@ -253,9 +395,10 @@ class PttService : Service() {
         changed()
     }
 
-    /** Broadcasts an invite to the current saved channel on the local network for INVITE_MS. */
+    /** Sends an invite to the current saved channel on the local network for INVITE_MS. */
     fun startInvite() {
         inviteUntil = System.currentTimeMillis() + INVITE_MS
+        lastSweep = 0L
         onTick()
     }
 
@@ -287,7 +430,6 @@ class PttService : Service() {
         }
         invite = offered
         inviteFrom = parts[2]
-        updateNotification()
         changed()
     }
 
@@ -308,12 +450,90 @@ class PttService : Service() {
         link?.send(Packet(Packet.BYE, channelByte(), myId))
         link?.close()
         link = null
+        tunnel?.close()
+        tunnel = null
+        lastSweep = 0L
         rendezvous?.close()
         rendezvous = null
     }
     // endregion controls
 
     // region traffic
+    private fun vibrate(pattern: LongArray) {
+        @Suppress("DEPRECATION")
+        val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+        vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+    }
+
+    /** Opens UDP on the best way out: the WiFi past a VPN when that is allowed, else the phone's normal route. */
+    private fun openLink() {
+        bypass = network?.bypass()
+        link = try {
+            Link(mode, myId, bypass, { onPacket(it) }, { announce() })
+        } catch (e: IOException) {
+            Log.e("PttService", "link: " + e.message)
+            null
+        }
+        chooseWay()
+    }
+
+    /** Uses the PC for the WiFi channel only while the WiFi itself is out of reach. */
+    private fun chooseWay() {
+        lanBlocked = bypass == null && network?.isLanBlocked() == true
+        val needed = mode == Link.LAN && link != null && (lanBlocked || link?.hasLan() != true)
+        if (!needed) {
+            tunnel?.close()
+            tunnel = null
+        } else if (tunnel == null) {
+            tunnel = Tunnel({ Updater.pcHosts(this) }, { network?.proxy() }, { onPacket(it) }, { main.post { onTunnel() } })
+        } else {
+            tunnel?.retry()
+        }
+        link?.tunnel = tunnel
+    }
+
+    private fun onTunnel() {
+        members.clear()
+        if (tunnel?.isUp() == true) {
+            link?.send(probe())
+        }
+        onTick()
+    }
+
+    private fun onNetworkChanged() {
+        val current = link ?: return
+        val blocked = lanBlocked
+        val moved = current.addressesChanged()
+        val rebind = network?.bypass() != bypass
+        if (rebind) {
+            current.close()
+            openLink()
+        } else {
+            chooseWay()
+        }
+        if (!rebind && !moved && blocked == lanBlocked) {
+            return
+        }
+        members.clear()
+        link?.forgetLan()
+        rendezvous?.reconnect()
+        lastStun = System.currentTimeMillis()
+        announce()
+        findMembers()
+        onTick()
+    }
+
+    /** Asks the whole network once who is here; this also introduces this phone to sleeping ones. */
+    private fun findMembers() {
+        val ask = probe()
+        link?.send(ask)
+        if (mode == Link.LAN) {
+            lastSweep = System.currentTimeMillis()
+            power.blink(Power.SWEEP_MS)
+            link?.sweep(ask)
+        }
+    }
+
     private fun beep(tone: Int) {
         try {
             val generator = ToneGenerator(AudioManager.STREAM_MUSIC, 60)
@@ -332,6 +552,10 @@ class PttService : Service() {
         return Packet(Packet.HELLO, channelByte(), myId, myName.toByteArray(Charsets.UTF_8))
     }
 
+    private fun probe(): Packet {
+        return Packet(Packet.PROBE, channelByte(), myId, myName.toByteArray(Charsets.UTF_8))
+    }
+
     private fun announce() {
         val current = link ?: return
         rendezvous?.publish("$myId|${current.candidates()}|$myName")
@@ -348,23 +572,36 @@ class PttService : Service() {
         members.seen(id, parts[2], now)
         link?.addPeer(id, parts[1], hello())
         if (isNew) {
+            link?.refresh()
             announce()
         }
-        changed()
+        main.post { onTick() }
     }
 
     private fun sendAudio(frame: ByteArray) {
-        members.heard(myId, System.currentTimeMillis())
+        lastVoice = System.currentTimeMillis()
+        members.heard(myId, lastVoice)
         link?.send(Packet(Packet.AUDIO, channelByte(), myId, frame))
         if (hearSelf) {
             voice.play(myId, frame)
         }
     }
 
-    private fun onPacket(packet: Packet) {
-        if (packet.sender == myId) {
-            return
+    private fun onAudio(packet: Packet, now: Long) {
+        val quiet = now - lastVoice > VOICE_HOLD_MS
+        val wasTalking = members.talker(now, myId) != null
+        lastVoice = now
+        if (quiet) {
+            power.apply(Cadence.need(onChange != null, true, false, alwaysReady))
+            main.post { onTick() }
         }
+        members.heard(packet.sender, now)
+        if (!isMuted(packet.sender)) voice.play(packet.sender, packet.body)
+        if (!wasTalking) changed()
+    }
+
+    private fun onPacket(packet: Packet) {
+        power.blink(Power.ANSWER_MS)
         if (packet.type == Packet.INVITE) {
             main.post { onInvite(packet) }
             return
@@ -375,12 +612,11 @@ class PttService : Service() {
         val now = System.currentTimeMillis()
         when (packet.type) {
             Packet.HELLO -> members.seen(packet.sender, String(packet.body, Charsets.UTF_8), now)
-            Packet.AUDIO -> {
-                val wasTalking = members.list(now).any { it.id == packet.sender && it.isTalking(now) }
-                members.heard(packet.sender, now)
-                if (!isMuted(packet.sender)) voice.play(packet.sender, packet.body)
-                if (!wasTalking) changed()
+            Packet.PROBE -> {
+                members.seen(packet.sender, String(packet.body, Charsets.UTF_8), now)
+                link?.reply(packet.sender, hello())
             }
+            Packet.AUDIO -> onAudio(packet, now)
             Packet.BYE -> {
                 members.remove(packet.sender)
                 link?.removePeer(packet.sender)
@@ -389,58 +625,64 @@ class PttService : Service() {
         }
     }
 
+    /** Does what is due now, takes or frees the locks, and runs again only while something needs it. */
     private fun onTick() {
+        main.removeCallbacks(tick)
         val now = System.currentTimeMillis()
+        val watched = onChange != null
+        val busy = isVoiceActive() || isInviting()
+        val far = mode == Link.NET && link?.hasFarPeers() == true
         members.seen(myId, "$myName (you)", now)
-        if (now - lastHello >= if (mode == Link.LAN) TICK_MS else NET_HELLO_MS) {
-            lastHello = now
-            link?.refresh()
-            link?.send(hello())
+        if (watched && now - lastProbe >= PROBE_MS) {
+            lastProbe = now
+            link?.send(probe())
         }
-        val current = saved
-        if (current != null && isInviting()) {
-            link?.broadcast(Packet(Packet.INVITE, 0, myId, (current.encode() + "|" + myName).toByteArray(Charsets.UTF_8)))
+        if (far && now - lastKeep >= Cadence.KEEPALIVE_MS) {
+            lastKeep = now
+            link?.keepAlive(hello())
+        }
+        if (far && now - lastStun >= STUN_MS) {
+            lastStun = now
+            link?.refresh()
+        }
+        sendInvite(now)
+        if (busy && voice.isBusy()) {
+            stopTalk()
         }
         voice.cleanup()
-        updateNotification()
+        power.apply(Cadence.need(watched, busy, far, alwaysReady))
         changed()
-        main.removeCallbacks(tick)
-        main.postDelayed(tick, TICK_MS)
+        val delay = Cadence.delay(watched, busy, far)
+        if (delay != Cadence.NONE) {
+            main.postDelayed(tick, delay)
+        }
+    }
+
+    private fun sendInvite(now: Long) {
+        val current = saved
+        if (current == null || !isInviting()) {
+            return
+        }
+        val packet = Packet(Packet.INVITE, 0, myId, (current.encode() + "|" + myName).toByteArray(Charsets.UTF_8))
+        link?.broadcast(packet)
+        if (now - lastSweep >= INVITE_SWEEP_MS) {
+            lastSweep = now
+            link?.sweep(packet)
+        }
     }
 
     private fun changed() {
         main.post {
-            if (onLockScreen) updateNotification()
-            onChange?.invoke()
-            PttWidget.update(this)
+            if (instance == this) {
+                updateNotification()
+                onChange?.invoke()
+            }
         }
     }
     // endregion traffic
 
     // region system
-    private fun takeLocks(): List<Any> {
-        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-        val multicast = wifi.createMulticastLock("ptt")
-        val wifiLock = wifi.createWifiLock(if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF, "ptt")
-        val wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ptt:link")
-        multicast.acquire()
-        wifiLock.acquire()
-        wake.acquire()
-        return listOf(multicast, wifiLock, wake)
-    }
-
-    private fun releaseLocks() {
-        locks.forEach {
-            when (it) {
-                is WifiManager.MulticastLock -> it.release()
-                is WifiManager.WifiLock -> it.release()
-                is PowerManager.WakeLock -> it.release()
-            }
-        }
-    }
-
-    private fun startInForeground() {
+    private fun makeNoteChannels() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(NOTE_CHANNEL, "Push to talk", NotificationManager.IMPORTANCE_LOW))
         val lock = NotificationChannel(LOCK_CHANNEL, "Push to talk on lock screen", NotificationManager.IMPORTANCE_DEFAULT)
@@ -448,6 +690,10 @@ class PttService : Service() {
         lock.enableVibration(false)
         lock.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         manager.createNotificationChannel(lock)
+    }
+
+    private fun startInForeground() {
+        getSystemService(NotificationManager::class.java).cancel(RECONNECT_ID)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTE_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
@@ -455,18 +701,33 @@ class PttService : Service() {
         }
     }
 
+    /** Redraws the notification and the widget, only when what they show is different. */
     private fun updateNotification() {
-        getSystemService(NotificationManager::class.java).notify(NOTE_ID, buildNotification())
+        val shown = noteText() + talking + onLockScreen
+        if (shown != shownText) {
+            shownText = shown
+            getSystemService(NotificationManager::class.java).notify(NOTE_ID, buildNotification())
+            PttWidget.update(this)
+        }
+    }
+
+    private fun noteText(): String {
+        val offered = invite
+        val talker = members.talker(System.currentTimeMillis(), myId)
+        return when {
+            offered != null -> "Invite to " + offered.name + " from " + inviteFrom + " - open to answer"
+            status().isNotEmpty() -> status()
+            talker != null -> channelLabel() + " - " + talker + " is talking"
+            else -> channelLabel() + " - listening"
+        }
     }
 
     private fun buildNotification(): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val where = channelLabel()
-        val count = members.list(System.currentTimeMillis()).size
         return Notification.Builder(this, if (onLockScreen) LOCK_CHANNEL else NOTE_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Push to talk")
-            .setContentText(invite?.let { "Invite to " + it.name + " from " + inviteFrom + " - open to answer" } ?: "$where - $count online")
+            .setContentText(noteText())
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

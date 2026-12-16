@@ -1,19 +1,32 @@
 package com.penguin.ptt
 
 import android.app.Activity
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
-/** Settings: this device's name, volume key help, hearing yourself and the lock screen talk button. */
+/** Settings: this device's name, volume key help, sound, lock screen button, battery and updates. */
 class SettingsActivity : Activity() {
 
     private lateinit var lockBox: CheckBox
     private lateinit var selfBox: CheckBox
+    private lateinit var readyBox: CheckBox
+    private lateinit var batteryButton: Button
     private lateinit var nameField: EditText
+    private lateinit var hostField: EditText
+    private lateinit var updateText: TextView
+    private val redraw = Runnable { showUpdate() }
 
     // region lifecycle
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,8 +62,12 @@ class SettingsActivity : Activity() {
         root.addView(lockBox)
         root.addView(text("Shows a Talk action in the notification. On Xiaomi also allow lock screen " +
             "notifications for PTT in the phone's notification settings.", 14f, Ui.MUTED))
-        root.addView(text(buildLabel(), 12f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@SettingsActivity, 32), 0, 0) })
-        setContentView(root)
+        addBattery(root)
+        addUpdates(root)
+        val scroll = ScrollView(this)
+        scroll.setBackgroundColor(Ui.BACKGROUND)
+        scroll.addView(root)
+        setContentView(Ui.page(this, scroll))
     }
 
     override fun onResume() {
@@ -59,9 +76,16 @@ class SettingsActivity : Activity() {
         lockBox.isEnabled = PttService.instance != null
         selfBox.isChecked = PttService.instance?.hearSelf == true
         selfBox.isEnabled = PttService.instance != null
+        readyBox.isChecked = PttService.instance?.alwaysReady == true
+        readyBox.isEnabled = PttService.instance != null
+        val exempt = (getSystemService(POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)
+        batteryButton.visibility = if (exempt) View.GONE else View.VISIBLE
+        showUpdate()
     }
 
     override fun onPause() {
+        updateText.removeCallbacks(redraw)
+        Updater.setHost(this, hostField.text.toString())
         PttService.setDeviceName(this, nameField.text.toString())
         PttService.instance?.nameChanged()
         super.onPause()
@@ -69,6 +93,53 @@ class SettingsActivity : Activity() {
     // endregion lifecycle
 
     // region views
+    private fun addBattery(root: LinearLayout) {
+        root.addView(section("BATTERY"))
+        root.addView(text("PTT sleeps until someone talks. Let it run in the background, or Android may stop it. " +
+            "On Xiaomi also allow Autostart and set battery saver to No restrictions.", 14f, Ui.MUTED))
+        batteryButton = Ui.button(this, "Allow in background") { askBattery() }
+        root.addView(batteryButton)
+        readyBox = CheckBox(this)
+        readyBox.text = "Never sleep (uses much more battery)"
+        readyBox.setTextColor(android.graphics.Color.WHITE)
+        readyBox.setOnClickListener { PttService.instance?.alwaysReady = readyBox.isChecked }
+        root.addView(readyBox)
+        root.addView(text("Turn on only if this phone misses messages while its screen is off.", 14f, Ui.MUTED))
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun askBattery() {
+        val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+        startActivity(ask)
+    }
+
+    private fun addUpdates(root: LinearLayout) {
+        root.addView(section("UPDATES"))
+        root.addView(text("New versions come from your PC, while PTT runs there, on the same WiFi or over Tailscale.", 14f, Ui.MUTED))
+        hostField = EditText(this)
+        hostField.isSingleLine = true
+        hostField.setTextColor(android.graphics.Color.WHITE)
+        hostField.setHintTextColor(Ui.MUTED)
+        hostField.hint = "PC address (optional)"
+        hostField.imeOptions = EditorInfo.IME_ACTION_DONE
+        hostField.setText(Updater.host(this))
+        root.addView(hostField)
+        updateText = text("", 14f, Ui.MUTED)
+        root.addView(updateText)
+        root.addView(Ui.button(this, "Check for updates") {
+            Updater.setHost(this, hostField.text.toString())
+            Updater(this).check(true)
+            showUpdate()
+        })
+        root.addView(text(buildLabel(), 12f, Ui.MUTED))
+    }
+
+    private fun showUpdate() {
+        updateText.text = Updater.status(this)
+        updateText.removeCallbacks(redraw)
+        updateText.postDelayed(redraw, 1000)
+    }
+
     private fun buildLabel(): String {
         val info = packageManager.getPackageInfo(packageName, 0)
         val installed = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(info.lastUpdateTime))

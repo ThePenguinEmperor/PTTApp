@@ -1,24 +1,30 @@
 """
-Channel state for the PC app, mirroring the Android PttService: link, voice, members, invites and the hello timer.
+Channel state for the PC app, mirroring the Android PttService: link, voice, members, invites and presence.
+Members are asked to answer only while the window is open, so sleeping phones are left alone.
 WiFi channels 1 to 9 use LAN broadcast; saved channels go peer to peer over the internet, keyed by their secret.
 """
 
+import math
 import time
 import random
 
 import Log
 import Packet
+import NetInfo
 import Channels
 import Settings
-from Link import Link, LAN, NET
 from Voice import Voice
+from Relay import Relay
+from Link import Link, LAN, NET
 from Members import Members
 from Rendezvous import Rendezvous
 
 TICK_S = 1.0
-NET_HELLO_S = 25.0
-LAN_TIMEOUT_S = 6.0
-NET_TIMEOUT_S = 60.0
+KEEPALIVE_S = 25.0
+PROBE_S = 60.0
+MEMBER_TIMEOUT_S = 150.0
+ANSWER_S = 5.0
+INVITE_SWEEP_S = 20.0
 INVITE_S = 60.0
 
 
@@ -41,8 +47,13 @@ class Radio:
         self.online = False
         self._voice = Voice(self._send_audio)
         self._link = None
+        self._relay = Relay()
         self._rendezvous = None
-        self._last_hello = 0.0
+        self._watched = True
+        self._last_keep = 0.0
+        self._last_probe = 0.0
+        self._last_sweep = 0.0
+        self._addresses = []
         self.connect(LAN, 1, "")
 
     # region controls
@@ -53,17 +64,28 @@ class Radio:
         self.invite_until = 0.0
         self.online = True
         self.members.clear()
-        self.members.timeout_s = LAN_TIMEOUT_S if mode == LAN else NET_TIMEOUT_S
+        self.members.timeout_s = MEMBER_TIMEOUT_S if self._watched else math.inf
+        self._addresses = NetInfo.ipv4_addresses()
         try:
-            self._link = Link(mode, self._on_packet, lambda address: self._announce())
+            self._link = Link(mode, self.my_id, self._relay, self._on_packet, lambda address: self._announce())
         except OSError as e:
             Log.error("link", e)
             self._link = None
         if mode == NET:
             self._rendezvous = Rendezvous(net_key, self._on_announce)
             self._announce()
-        self._last_hello = 0.0
+        self._find_members()
         self.tick()
+
+    def set_watched(self, watched):
+        """Tells whether the window is open; members are asked to answer only then."""
+        if watched and not self._watched:
+            self.members.timeout_s = MEMBER_TIMEOUT_S
+            self.members.grace(time.time(), ANSWER_S)
+            self._last_probe = 0.0
+        elif not watched:
+            self.members.timeout_s = math.inf
+        self._watched = watched
 
     def update_settings(self, name, hear_self, key_code, key_name):
         """Saves the settings; a new name is told to the channel at once."""
@@ -73,7 +95,8 @@ class Radio:
         if new_name != self.my_name:
             self.my_name = new_name
             self.members.remove(self.my_id)
-            self._last_hello = 0.0
+            if self._link is not None:
+                self._link.send(self._hello())
             self._announce()
             self.tick()
 
@@ -81,6 +104,7 @@ class Radio:
         """Leaves the air without quitting: says goodbye, stops talking and forgets the member list."""
         self.stop_talk()
         self._disconnect()
+        self._relay.set_listener(None)
         self.online = False
         self.members.clear()
 
@@ -110,6 +134,7 @@ class Radio:
     def invite(self):
         """Offers the current saved channel to everyone on this WiFi, once a tick for INVITE_S."""
         self.invite_until = time.time() + INVITE_S
+        self._last_sweep = 0.0
         self.tick()
 
     def answer(self, channel, accept):
@@ -134,6 +159,7 @@ class Radio:
     def close(self):
         """Says goodbye and frees the network and audio."""
         self._disconnect()
+        self._relay.set_listener(None)
         self._voice.close()
 
     def _save(self, channel):
@@ -153,29 +179,62 @@ class Radio:
 
     # region traffic
     def tick(self):
-        """Runs every TICK_S: own entry, hello, address refresh and idle audio cleanup."""
+        """Runs every TICK_S: own entry, presence, network changes and idle audio cleanup."""
         self._voice.cleanup()
         if not self.online:
             return
         now = time.time()
         self.members.seen(self.my_id, self.my_name + " (you)", now)
-        if self._link is not None and now - self._last_hello >= (TICK_S if self.mode == LAN else NET_HELLO_S):
-            self._last_hello = now
-            self._link.refresh()
-            self._link.send(self._hello())
+        if self._link is not None:
+            self._check_network()
+            self._keep_presence(now)
         self._send_invite(now)
+
+    def _check_network(self):
+        """Looks for members again after this PC's addresses changed."""
+        addresses = NetInfo.ipv4_addresses()
+        if addresses != self._addresses:
+            self._addresses = addresses
+            self._link.refresh()
+            self._announce()
+            self._find_members()
+
+    def _keep_presence(self, now):
+        if self._watched and now - self._last_probe >= PROBE_S:
+            self._last_probe = now
+            self._link.send(self._probe())
+        if self.mode == NET and now - self._last_keep >= KEEPALIVE_S:
+            self._last_keep = now
+            self._link.refresh()
+            self._link.keep_alive(self._hello())
+
+    def _find_members(self):
+        """Asks the whole network once who is here; this also introduces this PC to sleeping phones."""
+        self._last_probe = time.time()
+        if self._link is None:
+            return
+        self._link.send(self._probe())
+        if self.mode == LAN:
+            self._link.sweep(self._probe())
 
     def _send_invite(self, now):
         channel = self.current_channel()
         if channel is not None and self._link is not None and now < self.invite_until:
             body = channel["key"] + "|" + channel["name"] + "|" + self.my_name
-            self._link.broadcast(Packet.Packet(Packet.INVITE, 0, self.my_id, body.encode("utf-8")))
+            packet = Packet.Packet(Packet.INVITE, 0, self.my_id, body.encode("utf-8"))
+            self._link.broadcast(packet)
+            if now - self._last_sweep >= INVITE_SWEEP_S:
+                self._last_sweep = now
+                self._link.sweep(packet)
 
     def _channel_byte(self):
         return self.channel if self.mode == LAN else 0
 
     def _hello(self):
         return Packet.Packet(Packet.HELLO, self._channel_byte(), self.my_id, self.my_name.encode("utf-8"))
+
+    def _probe(self):
+        return Packet.Packet(Packet.PROBE, self._channel_byte(), self.my_id, self.my_name.encode("utf-8"))
 
     def _announce(self):
         if self._link is not None and self._rendezvous is not None:
@@ -202,8 +261,6 @@ class Radio:
             self._voice.play(self.my_id, frame)
 
     def _on_packet(self, packet):
-        if packet.sender == self.my_id:
-            return
         if packet.kind == Packet.INVITE:
             self._on_invite(packet.body.decode("utf-8", "replace"))
             return
@@ -212,6 +269,10 @@ class Radio:
         now = time.time()
         if packet.kind == Packet.HELLO:
             self.members.seen(packet.sender, packet.body.decode("utf-8", "replace"), now)
+        elif packet.kind == Packet.PROBE:
+            self.members.seen(packet.sender, packet.body.decode("utf-8", "replace"), now)
+            if self._link is not None:
+                self._link.reply(packet.sender, self._hello())
         elif packet.kind == Packet.AUDIO:
             self.members.heard(packet.sender, now)
             if not self.members.is_muted(packet.sender):

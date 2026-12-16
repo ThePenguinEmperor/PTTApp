@@ -62,5 +62,27 @@ class MembersTest {
         members.clear()
         assertTrue(members.list(0).isEmpty())
     }
+
+    @Test
+    fun graceLetsStaleMembersAnswer() {
+        val members = Members()
+        members.seen(1, "Bob", 0)
+        members.timeoutMs = 6000L
+        members.grace(100000, 2000)
+        assertEquals(1, members.list(101000).size)
+        assertTrue(members.list(102001).isEmpty())
+    }
+
+    @Test
+    fun talkerIsTheLatestOtherVoice() {
+        val members = Members()
+        members.seen(1, "Me", 0)
+        members.seen(2, "Al", 0)
+        members.heard(1, 1000)
+        assertEquals(null, members.talker(1000, 1))
+        members.heard(2, 1000)
+        assertEquals("Al", members.talker(1100, 1))
+        assertEquals(null, members.talker(1000 + Members.TALK_MS, 1))
+    }
     // endregion cases
 }

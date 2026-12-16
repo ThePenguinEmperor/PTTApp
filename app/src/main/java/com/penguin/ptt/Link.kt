@@ -1,5 +1,6 @@
 package com.penguin.ptt
 
+import android.net.Network
 import android.util.Log
 import java.io.IOException
 import java.net.DatagramPacket
@@ -8,6 +9,7 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.InterfaceAddress
 import java.net.NetworkInterface
 import java.net.SocketAddress
 import java.util.concurrent.Executors
@@ -15,20 +17,25 @@ import java.util.concurrent.RejectedExecutionException
 
 /**
  * Serverless UDP transport.
- * LAN: HELLO and BYE are broadcast to every local subnet on PORT; audio goes unicast to each member
- * heard in the last few seconds, because WiFi delays and drops broadcasts, and falls back to broadcast.
+ * LAN: HELLO and BYE are broadcast to every local subnet on PORT; audio goes unicast to each known member,
+ * because WiFi delays broadcasts and a sleeping phone does not get them, and falls back to broadcast.
  * NET: direct peer to peer; each peer is reached at the candidate address it answers from.
- * Both modes listen on PORT, so LAN invites arrive in either mode.
- * All sends run on one worker thread, so callers may be on the main thread.
+ * Both modes listen on PORT, so LAN invites arrive in either mode. Packets from selfId are ignored.
+ * While tunnel is set, the WiFi channel goes through it instead of UDP.
+ * Sends run on worker threads, so callers may be on the main thread.
+ * @param wifi the WiFi to use past another app's VPN, or null for the phone's normal route.
  */
-class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, private val onPublic: (String) -> Unit) {
+class Link(private val mode: Int, private val selfId: Int, private val wifi: Network?,
+           private val onPacket: (Packet) -> Unit, private val onPublic: (String) -> Unit) {
 
     companion object {
         const val LAN = 0
         const val NET = 1
         const val PORT = 40000
         private const val TAG = "PttLink"
-        private const val LAN_PEER_MS = 10000L
+        private const val FAR_PEER_MS = 90000L
+
+        private const val ERROR_PAUSE_MS = 500L
 
         private fun interfaces(): List<NetworkInterface> {
             return try {
@@ -38,23 +45,40 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
                 emptyList()
             }
         }
+
+        /** This phone's IPv4 addresses on local networks. */
+        fun localIpv4(): List<InterfaceAddress> {
+            val all = interfaces().flatMap { it.interfaceAddresses }
+            return all.filter { it.address is Inet4Address && it.broadcast != null }
+        }
     }
 
-    private class Peer(val candidates: List<SocketAddress>, var confirmed: SocketAddress?)
+    private class Peer(val candidates: List<SocketAddress>, var confirmed: SocketAddress?, var lastSeen: Long) {
+
+        /** True unless the peer answered from a local address. */
+        fun isFar(): Boolean {
+            val address = (confirmed as? InetSocketAddress)?.address
+            return address == null || !Subnet.isNear(address)
+        }
+    }
 
     private val socket = DatagramSocket(null)
     private val worker = Executors.newSingleThreadExecutor()
     private val peers = HashMap<Int, Peer>()
-    private val lanPeers = HashMap<Int, Pair<SocketAddress, Long>>()
+    private val lanPeers = HashMap<Int, SocketAddress>()
     @Volatile private var broadcasts: List<SocketAddress> = emptyList()
+    private var localAddresses = ""
     @Volatile private var running = true
     @Volatile var publicAddress = ""
         private set
+    @Volatile var tunnel: Tunnel? = null
 
     init {
         socket.reuseAddress = true
         socket.broadcast = true
         socket.bind(InetSocketAddress(PORT))
+        wifi?.bindSocket(socket)
+        addressesChanged()
         refresh()
         Thread({ receiveLoop() }, "ptt-link").start()
     }
@@ -63,21 +87,86 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
     /** Queues a packet for every member of the channel. */
     fun send(packet: Packet) {
         val data = packet.encode()
+        val through = tunnel
+        if (through != null) {
+            through.send(data)
+            return
+        }
         queue {
-            val targets = if (mode == LAN) lanTargets(packet.type) else synchronized(peers) {
-                peers.values.flatMap { peer -> peer.confirmed?.let { listOf(it) } ?: peer.candidates }
+            val targets = when {
+                mode == NET -> netTargets { true }
+                packet.type == Packet.AUDIO -> knownLan().ifEmpty { broadcasts }
+                else -> broadcasts + knownLan()
             }
             targets.forEach { sendTo(data, it) }
         }
     }
 
-    private fun lanTargets(type: Int): List<SocketAddress> {
-        if (type != Packet.AUDIO) {
-            return broadcasts
+    /** Answers one member at the address it was last heard from. */
+    fun reply(id: Int, packet: Packet) {
+        val data = packet.encode()
+        val through = tunnel
+        if (through != null) {
+            through.send(data)
+            return
         }
-        val now = System.currentTimeMillis()
-        val recent = synchronized(lanPeers) { lanPeers.values.filter { now - it.second < LAN_PEER_MS }.map { it.first } }
-        return recent.ifEmpty { broadcasts }
+        queue {
+            val target = if (mode == LAN) synchronized(lanPeers) { lanPeers[id] } else synchronized(peers) { peers[id]?.confirmed }
+            target?.let { sendTo(data, it) }
+        }
+    }
+
+    /** Sends only to NET peers behind NAT, to keep the path open. */
+    fun keepAlive(packet: Packet) {
+        val data = packet.encode()
+        queue { netTargets { it.isFar() }.forEach { sendTo(data, it) } }
+    }
+
+    /** Drops NET peers behind NAT that went silent; true while any remain. */
+    fun hasFarPeers(): Boolean {
+        val oldest = System.currentTimeMillis() - FAR_PEER_MS
+        return synchronized(peers) {
+            peers.values.removeAll { it.isFar() && it.lastSeen < oldest }
+            peers.values.any { it.isFar() }
+        }
+    }
+
+    /** True while this phone is on a local network. */
+    fun hasLan(): Boolean {
+        val found = broadcasts
+        return found.isNotEmpty()
+    }
+
+    /**
+     * Sends to every address of the local network, since sleeping phones get no broadcasts.
+     * Packets to unused addresses fill the socket for seconds, so this uses its own socket and thread.
+     */
+    fun sweep(packet: Packet) {
+        if (tunnel != null) {
+            return
+        }
+        val data = packet.encode()
+        Thread({
+            try {
+                val targets = localIpv4().flatMap { Subnet.hosts(it.address.address, it.networkPrefixLength.toInt()) }
+                DatagramSocket().use { own ->
+                    wifi?.bindSocket(own)
+                    targets.forEach { own.send(DatagramPacket(data, data.size, InetAddress.getByAddress(it), PORT)) }
+                }
+            } catch (e: IOException) {
+                Log.e(TAG, "sweep: " + e.message)
+            }
+        }, "ptt-sweep").start()
+    }
+
+    private fun knownLan(): List<SocketAddress> {
+        val known = synchronized(lanPeers) { lanPeers.values.toList() }
+        return known.distinct()
+    }
+
+    private fun netTargets(wanted: (Peer) -> Boolean): List<SocketAddress> {
+        val found = synchronized(peers) { peers.values.filter(wanted).flatMap { peer -> peer.confirmed?.let { listOf(it) } ?: peer.candidates } }
+        return found.distinct()
     }
 
     /** Queues a packet as a broadcast on every local subnet, in either mode. */
@@ -89,13 +178,27 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
     /** Re-reads broadcast addresses; in NET mode also asks STUN for the public address again. */
     fun refresh() {
         queue {
-            broadcasts = interfaces().flatMap { it.interfaceAddresses }
-                .filter { it.address is Inet4Address && it.broadcast != null }
-                .map { InetSocketAddress(it.broadcast, PORT) }
+            broadcasts = localIpv4().map { InetSocketAddress(it.broadcast, PORT) }
             if (mode == NET) {
                 resolve(Stun.HOST, Stun.PORT)?.let { sendTo(Stun.request(), it) }
             }
         }
+    }
+
+    /** Re-reads this phone's addresses; true when they differ from the last call. */
+    fun addressesChanged(): Boolean {
+        val all = interfaces().flatMap { it.interfaceAddresses }.filter { mode == NET || it.address is Inet4Address }
+        val found = all.map { it.toString() }.sorted().joinToString()
+        val changed = found != localAddresses
+        localAddresses = found
+        broadcasts = localIpv4().map { InetSocketAddress(it.broadcast, PORT) }
+        return changed
+    }
+
+    /** Forgets LAN addresses after a network change. */
+    fun forgetLan() {
+        synchronized(lanPeers) { lanPeers.clear() }
+        refresh()
     }
 
     /**
@@ -108,8 +211,10 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
                 val parts = pair.trim().split(' ')
                 if (parts.size == 2) resolve(parts[0], parts[1].toIntOrNull() ?: 0) else null
             }
-            val confirmed = synchronized(peers) { peers[id]?.confirmed }
-            synchronized(peers) { peers[id] = Peer(list, confirmed) }
+            synchronized(peers) {
+                val confirmed = peers[id]?.confirmed?.takeIf { it in list }
+                peers[id] = Peer(list, confirmed, System.currentTimeMillis())
+            }
             val data = hello.encode()
             list.forEach { sendTo(data, it) }
         }
@@ -132,7 +237,7 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
 
     private fun resolve(host: String, port: Int): SocketAddress? {
         return try {
-            InetSocketAddress(InetAddress.getByName(host), port)
+            InetSocketAddress(wifi?.getByName(host) ?: InetAddress.getByName(host), port)
         } catch (e: IOException) {
             Log.e(TAG, "resolve: " + e.message)
             null
@@ -171,7 +276,10 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
             try {
                 socket.receive(datagram)
             } catch (e: IOException) {
-                if (running) Log.e(TAG, "receive: " + e.message)
+                if (running) {
+                    Log.e(TAG, "receive: " + e.message)
+                    Thread.sleep(ERROR_PAUSE_MS)
+                }
                 continue
             }
             if (mode == NET && Stun.isResponse(buffer, datagram.length)) {
@@ -179,13 +287,25 @@ class Link(private val mode: Int, private val onPacket: (Packet) -> Unit, privat
                 continue
             }
             val packet = Packet.decode(buffer, datagram.length) ?: continue
-            if (mode == NET && packet.type != Packet.INVITE) {
-                synchronized(peers) { peers[packet.sender]?.confirmed = datagram.socketAddress }
+            if (packet.sender != selfId) {
+                if (packet.type != Packet.INVITE) remember(packet.sender, datagram.socketAddress)
+                onPacket(packet)
             }
-            if (mode == LAN && packet.type != Packet.INVITE) {
-                synchronized(lanPeers) { lanPeers[packet.sender] = Pair(datagram.socketAddress, System.currentTimeMillis()) }
+        }
+    }
+
+    /** LAN members always listen on PORT, whatever port a search came from. */
+    private fun remember(id: Int, source: SocketAddress) {
+        if (mode == LAN) {
+            val address = (source as InetSocketAddress).address
+            synchronized(lanPeers) { lanPeers[id] = InetSocketAddress(address, PORT) }
+            return
+        }
+        synchronized(peers) {
+            peers[id]?.let {
+                it.confirmed = source
+                it.lastSeen = System.currentTimeMillis()
             }
-            onPacket(packet)
         }
     }
 

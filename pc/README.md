@@ -34,6 +34,14 @@ Use a headset: the PC has no echo cancelling, so speakers would feed back into t
 
 The app listens while it is in the tray, unless you disconnect.
 
+## For the phones
+
+- **Updates:** offers the newest `dist\phone-app\PTT-<build>.apk` on TCP port 8768. `..\tools\PublishPhone.ps1` builds it.
+- **WiFi channel for phones without WiFi:** passes it on over TCP port 8769, for phones behind a VPN, on Tailscale or on USB.
+  It works while PTT is connected, also from the tray.
+
+Both answer only this PC, the local network and Tailscale.
+
 ## Files
 
 | Part | File |
@@ -45,6 +53,7 @@ The app listens while it is in the tray, unless you disconnect.
 | Tray icon and menu | `Tray.py` |
 | Channel state, hello timer, invites | `Radio.py` |
 | UDP link, LAN broadcast and peer to peer | `Link.py`, `NetInfo.py` |
+| Phone updates, WiFi channel over TCP | `OtaServer.py`, `Relay.py` |
 | Wire format, codec, STUN | `Packet.py`, `Ulaw.py`, `Stun.py` |
 | Address exchange (ntfy.sh) and AES-GCM | `Rendezvous.py`, `AesGcm.py` |
 | Microphone and speakers (waveIn/waveOut) | `Voice.py` |

@@ -11,6 +11,7 @@ import threading
 
 import webview
 
+import OtaServer
 from Tray import Tray
 from Link import LAN, NET
 from Radio import Radio, TICK_S
@@ -123,6 +124,8 @@ class PttApi:
         self._window = webview.create_window("PTT", resource_path(os.path.join("web", "index.html")), js_api=self,
                                              width=380, height=560, min_size=(320, 420))
         self._window.events.closing += self._on_closing
+        self._window.events.minimized += lambda: self.radio.set_watched(False)
+        self._window.events.restored += lambda: self.radio.set_watched(True)
         self._tray = Tray("PTT", resource_path("Ptt.ico"), self._tray_menu, self._on_tray)
         threading.Thread(target=self._timer_loop, daemon=True).start()
         webview.start()
@@ -147,7 +150,7 @@ class PttApi:
             if time.time() - last_tick >= TICK_S:
                 last_tick = time.time()
                 self.radio.tick()
-                status = self._where() + " - " + str(len(self.radio.members.list(last_tick))) + " online" if self.radio.online else "Offline"
+                status = self._where() if self.radio.online else "Offline"
                 self._tray.set_tip("PTT: " + status)
             time.sleep(POLL_S)
 
@@ -156,6 +159,7 @@ class PttApi:
         if self._quitting:
             return True
         self._window.hide()
+        self.radio.set_watched(False)
         return False
 
     def _tray_menu(self):
@@ -165,6 +169,7 @@ class PttApi:
         if command == "show":
             self._window.show()
             self._window.restore()
+            self.radio.set_watched(True)
         elif command == "online":
             self.toggle_online(self.get_state()["selected"])
         elif command == "quit":
@@ -199,4 +204,5 @@ if __name__ == "__main__":
     if instance is None:
         show_first_instance()
     else:
+        OtaServer.start()
         PttApi().run()

@@ -41,6 +41,10 @@ class MainActivity : Activity() {
 
     private lateinit var picker: Spinner
     private lateinit var info: TextView
+    private lateinit var status: TextView
+    private val retryWatch = Runnable { watch() }
+    private var open = false
+    private var shownMembers = ""
     private lateinit var inviteButton: Button
     private lateinit var leaveButton: Button
     private lateinit var renameButton: Button
@@ -55,15 +59,13 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildScreen()
-        Updater(this).check()
+        UpdateJob.schedule(this)
         val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 33) {
             needed.add(Manifest.permission.POST_NOTIFICATIONS)
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(needed.toTypedArray(), 1)
-        } else if (PttService.isOnline(this)) {
-            startService()
         }
     }
 
@@ -71,33 +73,41 @@ class MainActivity : Activity() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startService()
         } else {
-            info.text = "Microphone permission is needed to talk."
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        if (intent.action == Updater.ACTION) {
-            Updater.onStatus(this, intent)
+            status.text = "Microphone permission is needed to talk."
         }
     }
 
     override fun onResume() {
         super.onResume()
-        PttService.instance?.onChange = { refresh() }
+        open = true
         saved = null
+        PttService.start(this, true)
+        watch()
         refresh()
+        Updater(this).check(false)
     }
 
     override fun onPause() {
-        PttService.instance?.onChange = null
+        open = false
+        PttService.instance?.watch(null)
         super.onPause()
     }
 
     private fun startService() {
         PttService.setOnline(this, true)
-        startForegroundService(Intent(this, PttService::class.java))
-        talkButton.postDelayed({ onResume() }, 300)
+        PttService.start(this, true)
+        watch()
+    }
+
+    /** Connects this screen to the service, trying again while it is still starting. */
+    private fun watch() {
+        val service = PttService.instance
+        if (service != null) {
+            if (open) service.watch { refresh() }
+        } else if (open && PttService.isOnline(this)) {
+            talkButton.removeCallbacks(retryWatch)
+            talkButton.postDelayed(retryWatch, 200)
+        }
     }
     // endregion lifecycle
 
@@ -138,9 +148,13 @@ class MainActivity : Activity() {
         actions.addView(inviteButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f))
         actions.addView(renameButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         actions.addView(leaveButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        status = TextView(this)
+        status.setTextColor(Color.rgb(255, 183, 77))
+        status.setPadding(dp(4), 0, dp(4), dp(8))
         val channelCard = card()
         channelCard.addView(picker)
         channelCard.addView(info)
+        channelCard.addView(status)
         channelCard.addView(actions)
         val membersLabel = TextView(this)
         membersLabel.text = "MEMBERS"
@@ -169,7 +183,7 @@ class MainActivity : Activity() {
         body.addView(listCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         body.addView(talkButton, talkParams)
         root.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        setContentView(root)
+        setContentView(Ui.page(this, root))
     }
 
     private fun card(): LinearLayout {
@@ -227,9 +241,22 @@ class MainActivity : Activity() {
         circle.setColor(if (service.talking) LIVE else IDLE)
         talkButton.background = circle
         talkButton.text = if (service.talking) "TALKING" else "HOLD\nTO TALK"
-        rows.clear()
-        rows.addAll(service.members.list(System.currentTimeMillis()))
+        val problem = service.status()
+        status.text = problem
+        status.visibility = if (problem.isEmpty()) View.GONE else View.VISIBLE
+        showMembers(service)
         showInvite(service)
+    }
+
+    private fun showMembers(service: PttService) {
+        val now = System.currentTimeMillis()
+        val list = service.members.list(now)
+        val shown = list.joinToString("\n") { it.id.toString() + it.name + it.isTalking(now) + service.isMuted(it.id) }
+        if (shown != shownMembers) {
+            shownMembers = shown
+            rows.clear()
+            rows.addAll(list)
+        }
     }
 
     private fun showInvite(service: PttService) {

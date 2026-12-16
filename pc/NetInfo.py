@@ -37,6 +37,24 @@ def ipv4_addresses():
     return result
 
 
+def lan_hosts():
+    """Returns every other IPv4 address of the /24 around each local address, Tailscale excluded."""
+    tailscale = ipaddress.ip_network("100.64.0.0/10")
+    result = []
+    for address, broadcast in ipv4_addresses():
+        if ipaddress.ip_address(address) not in tailscale:
+            near = ipaddress.ip_network(address + "/24", strict=False).hosts()
+            result.extend(str(host) for host in near if str(host) != address)
+    return result
+
+
+def is_near(address):
+    """True for private, link local and loopback addresses, which need no NAT keepalive."""
+    ip = ipaddress.ip_address(address.split("%")[0])
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_private or ip.is_link_local or ip.is_loopback
+
+
 def ipv6_addresses():
     """Returns the global IPv6 addresses of this PC."""
     try:

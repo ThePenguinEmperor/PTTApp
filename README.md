@@ -9,20 +9,26 @@ Private channels also work over mobile data, directly phone to phone.
 
 - **Talk from anywhere:** double tap either volume key and keep the second press down. A short beep marks start and end, and the volume returns to what it was.
 - **Full duplex:** talk and listen at the same time, with echo cancelling.
-- **Serverless:** UDP broadcast on the local network. Nothing leaves your WiFi.
+- **Serverless:** UDP on the local network. Nothing leaves your WiFi.
+- **WiFi or the PC, whichever works:** when the phone has no WiFi, or another app's VPN blocks it, the open channel
+  goes through the [PC app](pc/README.md) instead, over the VPN's proxy, Tailscale or USB. Never both at once.
 - **One open WiFi channel:** everyone on the same WiFi hears each other, no setup.
 - **Private channels:** create one with a name, then invite people who are on the same WiFi as you.
   Once invited, a channel stays on the phone: join or leave it anytime, on WiFi or mobile data.
   Voice goes directly phone to phone. Rename a channel locally to avoid confusion.
 - **Home screen widget (2x1):** shows the current channel; tap TALK to start, tap STOP to end.
 - **Lock screen button (optional):** a Talk action in the notification, switched on in the app.
-- **Low data:** voice is sent only while talking (8 kHz, about 70 kbit/s). When quiet, a tiny keepalive every 25 s.
-- **Runs in the background** as a foreground service with a notification.
+- **Low data:** voice is sent only while talking (8 kHz, about 70 kbit/s). Nothing is sent when quiet.
+- **Runs in the background** as a foreground service with a notification, and comes back after a restart or an update.
+- **Low battery:** while nobody talks it runs no timer and keeps nothing awake; an incoming voice wakes the phone.
+- **Headsets and calls:** uses a connected headset, lowers other sound while someone talks, and stays quiet in phone calls.
+- **Clear voice:** noise suppression, automatic gain, and playback that adapts to a poor network.
+- **Talk limit:** stops after 2 minutes, so a stuck button does not block the channel.
 - **Minimal screen:** channel picker, push to talk button, and members sorted by last talker.
   A green dot shows who is talking now. Tap a member to mute or unmute them on your phone.
-- **Updates over the air:** on launch the app checks the latest GitHub release and offers to install it.
+- **Updates over the air:** the PC app offers the newest build over WiFi, Tailscale or USB. The phone checks when opened and every 6 hours.
 - **No memory of people:** no accounts, no history, no saved users. A member exists only while online.
-  Only your private channels (name and key) are saved.
+  Only your private channels (name and key), the last channel and your settings are saved.
 
 ## Setup
 
@@ -58,7 +64,9 @@ so the system does not stop it in the background.
 - Private channels over mobile data need UDP hole punching to succeed. It works on most networks and on IPv6.
   Some carriers use strict (symmetric) NAT; two such phones cannot reach each other, and there is no relay.
 - Audio is 8 kHz mu-law, walkie-talkie quality. One minute of talking uses about 0.5 MB.
-- Keeping the WiFi and CPU awake for listening uses more battery than a normal app.
+- Some phones cut the WiFi while asleep and miss voices. For those, turn on **Never sleep** in Settings; it uses more battery.
+- On Android 14 and later, PTT cannot restart by itself after a reboot or update. A notification asks you to tap it.
+- Private channels do not go through the PC; a VPN that blocks UDP stops them.
 
 ## How it works
 
@@ -75,10 +83,16 @@ so the system does not stop it in the background.
 | Microphone, playback and voice codec | `Voice.kt`, `Ulaw.kt` |
 | Live member list | `Members.kt` |
 | Volume key gesture | `VolumeGesture.kt`, `VolumeKeys.kt` |
-| Over the air updates | `Updater.kt`, `tools/release.sh` |
+| The open channel through the PC | `Tunnel.kt`, `NetworkWatch.kt` |
+| Battery: when to wake, locks | `Cadence.kt`, `Power.kt` |
+| Headset, calls, playback timing | `AudioRoute.kt`, `Jitter.kt` |
+| Restart after reboot or update | `SystemEvents.kt` |
+| Over the air updates | `Updater.kt`, `UpdateJob.kt`, `tools/PublishPhone.ps1`, `pc/OtaServer.py` |
 
-On WiFi, each phone broadcasts a HELLO with its name every second on UDP port 40000,
-AUDIO frames of 40 ms while talking, and BYE when it leaves. A member drops out after 6 s of silence.
+On WiFi, a phone that joins sends a PROBE with its name to the whole network once, on UDP port 40000, and everyone
+answers with a HELLO. While the screen is open it asks again every 15 s, and a silent member drops out after 40 s.
+AUDIO frames of 40 ms go straight to each member, which also wakes sleeping phones. BYE is sent on leaving.
+Through the PC, the same packets use one TCP connection on port 8769.
 
 An invite is an INVITE packet broadcast on the local network with the channel key, for 60 s.
 Only phones on the same network receive it, so you can add only people near you.
@@ -86,7 +100,7 @@ Only phones on the same network receive it, so you can add only people near you.
 On a private channel, each phone learns its public address from a STUN server, then posts a short
 encrypted announcement (id, addresses, name) to the free ntfy.sh service. Phones then send UDP straight to each
 other, which opens both NATs (hole punching). Audio never passes through any server.
-A HELLO every 25 s keeps the path open; a member drops out after 60 s of silence.
+A HELLO every 25 s keeps the path open, only while someone outside your network is there.
 
 ## Privacy
 
@@ -95,7 +109,8 @@ A HELLO every 25 s keeps the path open; a member drops out after 60 s of silence
 - Private channels contact `stun.l.google.com` (to learn the public address) and `ntfy.sh`
   (to exchange addresses). Announcements are encrypted (AES-GCM) with the channel's random key,
   so ntfy.sh sees only the phone's IP address, a hashed topic and unreadable text. Caching is off.
-- On launch the app asks `api.github.com` for the latest release, and downloads the APK only when newer. Only phones that received an invite hold the key.
+- Updates come from your PC. Only when it is not found, the app asks `api.github.com`, at most once a day.
+- Only phones that received an invite hold a private channel's key.
 
 ## Building
 
@@ -108,9 +123,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Unit tests: `./gradlew testDebugUnitTest`.
 
-To release an update: bump `versionCode` and `versionName` in `app/build.gradle.kts`, then run
-`sh tools/release.sh`. It builds the APK and creates GitHub release `v<versionName>`.
-Phones see it on their next launch. Android asks once to allow installs from PTT, then to confirm each update.
+To publish an update from the PC, run `tools/PublishPhone.ps1`. It builds the APK into `pc/dist/phone-app`,
+and the running PC app offers it. Android asks once to allow installs from PTT; later updates install by themselves.
+`sh tools/release.sh` still makes a GitHub release, the fallback for phones that cannot find the PC.
 Every release must be signed with the same key as the installed app.
 
 Requires Android 8.0 (API 26) or later.

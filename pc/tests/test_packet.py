@@ -26,6 +26,10 @@ class TestPacket(unittest.TestCase):
         data = Packet.Packet(Packet.INVITE, 0, 5, b"k|n|f").encode()
         self.assertEqual(Packet.INVITE, Packet.Packet.decode(data).kind)
 
+    def test_probe_is_accepted(self):
+        data = Packet.Packet(Packet.PROBE, 1, 5, b"Al").encode()
+        self.assertEqual(Packet.PROBE, Packet.Packet.decode(data).kind)
+
     def test_foreign_data_is_rejected(self):
         self.assertIsNone(Packet.Packet.decode(bytes(10)))
         self.assertIsNone(Packet.Packet.decode(b"\x50\x01"))
