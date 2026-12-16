@@ -21,7 +21,7 @@ Use a headset: the PC has no echo cancelling, so speakers would feed back into t
 |---|---|
 | Talk | Hold **PUSH TO TALK**, or hold the talk key (**F8** by default) in any app. A beep marks start and end |
 | Call everyone | Press **Call all**. Phones and PCs on the channel ring and show your name |
-| Settings | **Settings**: your name, the talk key, and hear yourself while talking. Saved for next time |
+| Settings | **Settings**: your name, the talk key, and hear yourself after talking. Saved for next time |
 | Change the talk key | **Settings**, **Change**, then press a key or a mouse button (middle, right or side) |
 | WiFi | **WiFi - everyone here** is the one open channel for everyone on this network |
 | Create a private channel | Pick **+ New channel** and type a name |
@@ -38,6 +38,7 @@ The app listens while it is in the tray, unless you disconnect.
 ## For the phones
 
 - **Updates:** offers the newest `dist\phone-app\PTT-<build>.apk` on TCP port 8768. `..\tools\PublishPhone.ps1` builds it.
+  A new build is told to the channel within 30 s.
 - **WiFi channel for phones without WiFi:** passes it on over TCP port 8769, for phones behind a VPN, on Tailscale or on USB.
   It works while PTT is connected, also from the tray.
 
@@ -58,6 +59,7 @@ Both answer only this PC, the local network and Tailscale.
 | Wire format, codec, STUN | `Packet.py`, `Ulaw.py`, `Stun.py` |
 | Address exchange (ntfy.sh) and AES-GCM | `Rendezvous.py`, `AesGcm.py` |
 | Microphone and speakers (waveIn/waveOut) | `Voice.py` |
+| Numbered voice, resending, order | `VoiceFrame.py`, `Inbox.py` |
 | Members, saved channels, settings | `Members.py`, `Channels.py`, `Settings.py` |
 
 Saved channels and settings are kept in `%APPDATA%\PTTApp` (`channels.txt`, `settings.json`). Nothing else is saved.

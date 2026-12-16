@@ -8,7 +8,6 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
@@ -46,6 +45,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private val retryWatch = Runnable { watch() }
     private var open = false
+    private var inside = false
+    private var updateDialog: AlertDialog? = null
     private var shownMembers = ""
     private lateinit var inviteButton: Button
     private lateinit var leaveButton: Button
@@ -65,21 +66,37 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         buildScreen()
         UpdateJob.schedule(this)
-        val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 33) {
-            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (Setup.missing(this).isNotEmpty()) {
+            openOwn(SetupActivity::class.java)
         }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(needed.toTypedArray(), 1)
+        onOpened(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        onOpened(intent)
+    }
+
+    /** A postponed update is offered again when the app is opened, but not on the way back from its other screens. */
+    override fun onRestart() {
+        super.onRestart()
+        if (!inside) {
+            Updater.postpone(this, 0L)
+        }
+        inside = false
+    }
+
+    private fun onOpened(from: Intent) {
+        Updater.postpone(this, 0L)
+        if (from.getBooleanExtra(Updater.INSTALL_NOW, false)) {
+            from.removeExtra(Updater.INSTALL_NOW)
+            install()
         }
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startService()
-        } else {
-            status.text = "Microphone permission is needed to talk."
-        }
+    private fun openOwn(screen: Class<*>) {
+        inside = true
+        startActivity(Intent(this, screen))
     }
 
     override fun onResume() {
@@ -89,7 +106,8 @@ class MainActivity : Activity() {
         PttService.start(this, true)
         watch()
         refresh()
-        Updater(this).check(false)
+        showUpdate()
+        Updater(this).check(false) { runOnUiThread { showUpdate() } }
     }
 
     override fun onPause() {
@@ -132,7 +150,7 @@ class MainActivity : Activity() {
         val header = LinearLayout(this)
         header.gravity = Gravity.CENTER_VERTICAL
         header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(button("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) })
+        header.addView(button("Settings") { openOwn(SettingsActivity::class.java) })
         header.addView(powerButton)
         body = LinearLayout(this)
         body.orientation = LinearLayout.VERTICAL
@@ -248,7 +266,8 @@ class MainActivity : Activity() {
         renameButton.visibility = inviteButton.visibility
         inviteButton.isEnabled = !service.isInviting()
         inviteButton.text = if (service.isInviting()) "Inviting..." else "Invite nearby"
-        info.text = if (inSaved) "Private channel. Works on WiFi and mobile data." else "Open to everyone on this WiFi. Double tap a volume key and hold to talk."
+        val keys = if (Option.SCREEN_KEYS.isOn(this)) "Press volume down, then up to talk." else "Double tap a volume key and hold to talk."
+        info.text = (if (inSaved) "Private channel. Works on WiFi and mobile data. " else "Open to everyone on this WiFi. ") + keys
         callButton.isEnabled = service.canCall()
         callButton.setTextColor(if (service.canCall()) ACCENT else MUTED)
         silentButton.text = if (Option.SILENT.isOn(this)) "Silent: on" else "Silent: off"
@@ -258,6 +277,26 @@ class MainActivity : Activity() {
         status.visibility = if (problem.isEmpty()) View.INVISIBLE else View.VISIBLE
         showMembers(service)
         showInvite(service)
+        showUpdate()
+    }
+
+    private fun showUpdate() {
+        if (!open || updateDialog?.isShowing == true || !Updater.isDue(this)) {
+            return
+        }
+        updateDialog = AlertDialog.Builder(this)
+            .setTitle("A new PTT is ready")
+            .setMessage("Build " + Updater.ready(this) + " is downloaded. Installing takes a few seconds, then open PTT again.")
+            .setPositiveButton("Install") { _, _ -> install() }
+            .setNegativeButton("Remind me later") { _, _ -> Updater.postpone(this, Updater.LATER_MS) }
+            .setCancelable(false)
+            .show()
+    }
+
+    /** When the install does not happen, the question comes back like after "later". */
+    private fun install() {
+        Updater.postpone(this, Updater.LATER_MS)
+        Updater(this).installReady()
     }
 
     /** Draws the talk button; while talking its ring follows the microphone, so it redraws itself. */
@@ -373,6 +412,8 @@ class MainActivity : Activity() {
             service.goOffline()
         } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startService()
+        } else {
+            openOwn(SetupActivity::class.java)
         }
     }
 

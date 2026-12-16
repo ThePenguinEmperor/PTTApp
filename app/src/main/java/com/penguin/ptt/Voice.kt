@@ -18,28 +18,43 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Microphone capture and per-member playback, both at once (full duplex).
- * Frames are 40 ms of 8 kHz mu-law, about 64 kbit/s while talking and nothing otherwise.
+ * Frames are 40 ms of 16 kHz PCM; they travel as mu-law, about 130 kbit/s while talking and nothing otherwise.
  * The phone stays in communication mode only while someone talks, so echo cancelling works.
- * Playback runs on its own thread so the network is never held up; Jitter decides when each track starts.
+ * Playback runs on its own thread, which feeds a short track from each member's Inbox every FEED_MS.
  * Talk keeps recording a short tail after release, so the last word is sent.
+ * @param onEnd called from the microphone thread after the last frame.
  * @param onFail called from the microphone thread when nothing can be recorded.
+ * @param onMissing called from the playback thread with a member and the frame numbers to ask for again.
  */
-class Voice(private val context: Context, private val onFrame: (ByteArray) -> Unit, private val onFail: () -> Unit) {
+class Voice(private val context: Context, private val onFrame: (ByteArray) -> Unit, private val onEnd: () -> Unit,
+            private val onFail: () -> Unit, private val onMissing: (Int, List<Int>) -> Unit) {
 
     companion object {
-        const val RATE = 8000
-        const val FRAME_BYTES = 640
+        const val RATE = 16000
+        const val FRAME_BYTES = 1280
+        private const val FRAME_SAMPLES = FRAME_BYTES / 2
+        private const val TRACK_FRAMES = 4
+        private const val FEED_MS = 20L
+        private const val CLEAR_LEAST = 25
+        private const val CLEAR_MOST = 75
+        private const val FAST_LEAST = 3
+        private const val FAST_MOST = 15
+        private const val WHOLE = 100000
         private const val IDLE_MS = 3000L
         private const val TAIL_MS = 300L
-        private const val KICK_MS = 250L
         private const val SILENCE_CHECK = 5
         private const val TAG = "PttVoice"
     }
 
-    private class Track(val track: AudioTrack, var lastWrite: Long, val jitter: Jitter = Jitter())
+    private class Stream(val track: AudioTrack, val inbox: Inbox, var lastUse: Long) {
+        var written = 0
+        var count = 0
+        var needsPad = false
+    }
 
     private val route = AudioRoute(context)
-    private val tracks = HashMap<Int, Track>()
+    private val streams = HashMap<Int, Stream>()
+    private var feeding = false
     private val player = Executors.newSingleThreadScheduledExecutor()
     @Volatile private var recording = false
     @Volatile private var stopAt = Long.MAX_VALUE
@@ -95,7 +110,7 @@ class Voice(private val context: Context, private val onFrame: (ByteArray) -> Un
                 }
                 if (size == FRAME_BYTES) {
                     level = Sound.level(frame)
-                    onFrame(Ulaw.encode(frame))
+                    onFrame(frame)
                 }
             }
         } catch (e: IllegalStateException) {
@@ -108,6 +123,7 @@ class Voice(private val context: Context, private val onFrame: (ByteArray) -> Un
             record.release()
             level = 0
             recording = false
+            onEnd()
         }
     }
 
@@ -136,57 +152,116 @@ class Voice(private val context: Context, private val onFrame: (ByteArray) -> Un
         return blocked
     }
 
-    /** Plays one mu-law frame from a member without blocking the caller. */
-    fun play(sender: Int, ulaw: ByteArray) {
-        try {
-            player.execute {
-                val pcm = Ulaw.decode(ulaw)
-                write(sender, if (Option.LOUD.isOn(context)) Sound.boost(pcm) else pcm)
+    /**
+     * Takes one numbered frame, or the end of a message, without blocking the caller.
+     * @param whole plays the message only once it is complete.
+     */
+    fun receive(sender: Int, frame: VoiceFrame.Voice, whole: Boolean = false) {
+        onPlayer {
+            val fast = Option.FAST.isOn(context)
+            val least = if (whole) WHOLE else if (fast) FAST_LEAST else CLEAR_LEAST
+            val most = if (whole) WHOLE else if (fast) FAST_MOST else CLEAR_MOST
+            stream(sender, least, most)?.inbox?.put(frame.first, frame.number, frame.sound, System.currentTimeMillis())
+            feed()
+        }
+    }
+
+    /** Plays a frame without a number, from an older app. */
+    fun play(sender: Int, pcm: ByteArray) {
+        onPlayer {
+            val found = stream(sender, FAST_LEAST, FAST_LEAST)
+            if (found != null) {
+                found.inbox.put(found.count, found.count, Ulaw.encode(pcm), System.currentTimeMillis())
+                found.count = (found.count + 1) and 0xFFFF
+                feed()
             }
+        }
+    }
+
+    /** Drops a member's sound that has not played yet. */
+    fun drop(sender: Int) {
+        onPlayer { forget(sender) }
+    }
+
+    @Synchronized
+    private fun forget(sender: Int) {
+        streams.remove(sender)?.track?.release()
+    }
+
+    private fun onPlayer(task: () -> Unit) {
+        try {
+            player.execute(task)
         } catch (e: RejectedExecutionException) {
             Log.e(TAG, "player closed")
         }
     }
 
     @Synchronized
-    private fun write(sender: Int, pcm: ByteArray) {
-        if (blocked || tracks.isEmpty() && !recording && isBusy()) {
+    private fun stream(sender: Int, least: Int, most: Int): Stream? {
+        if (blocked || streams.isEmpty() && !recording && isBusy()) {
+            return null
+        }
+        val now = System.currentTimeMillis()
+        val found = streams.getOrPut(sender) { Stream(newTrack(), Inbox(least, most), now) }
+        found.lastUse = now
+        return found
+    }
+
+    /** Tops up every track, then runs again while any member's track is open. */
+    @Synchronized
+    private fun feed() {
+        if (feeding) {
             return
         }
-        enterCall()
-        val now = System.currentTimeMillis()
-        val entry = tracks.getOrPut(sender) { Track(newTrack(), now) }
-        val step = entry.jitter.onFrame(now, entry.track.underrunCount)
-        entry.lastWrite = now
-        if (step == Jitter.Step.RESTART || step == Jitter.Step.REFILL) {
-            entry.track.pause()
-        }
-        if (step == Jitter.Step.RESTART) {
-            entry.track.flush()
-        }
-        entry.track.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
-        if (step == Jitter.Step.START) {
-            entry.track.play()
-        } else if (step != Jitter.Step.PLAY) {
-            player.schedule({ playRest(sender, now) }, KICK_MS, TimeUnit.MILLISECONDS)
+        streams.forEach { (sender, stream) -> fill(sender, stream) }
+        feeding = streams.isNotEmpty() && !player.isShutdown
+        if (feeding) {
+            player.schedule({
+                feeding = false
+                feed()
+            }, FEED_MS, TimeUnit.MILLISECONDS)
         }
     }
 
-    @Synchronized
-    private fun playRest(sender: Int, writtenAt: Long) {
-        val entry = tracks[sender] ?: return
-        if (entry.lastWrite == writtenAt && entry.jitter.onSilence()) {
-            entry.track.play()
+    private fun fill(sender: Int, stream: Stream) {
+        val now = System.currentTimeMillis()
+        val size = stream.track.bufferSizeInFrames
+        var left = stream.written - stream.track.playbackHeadPosition
+        while (size - left >= FRAME_SAMPLES) {
+            val next = stream.inbox.take(now, left <= FRAME_SAMPLES * 2) ?: break
+            val pcm = Ulaw.decode(next)
+            enterCall()
+            write(stream, if (Option.LOUD.isOn(context)) Sound.boost(pcm) else pcm)
+            stream.needsPad = true
+            stream.lastUse = now
+            left += FRAME_SAMPLES
         }
+        if (stream.needsPad && !stream.inbox.playing) {
+            stream.needsPad = false
+            write(stream, ByteArray(maxOf(0, size - left) * 2))
+        }
+        val missing = stream.inbox.missing(now)
+        if (missing.isNotEmpty()) {
+            onMissing(sender, missing)
+        }
+    }
+
+    /** A track starts sounding only when it is full, so a short message needs silence after it. */
+    private fun write(stream: Stream, pcm: ByteArray) {
+        val size = stream.track.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+        stream.written += maxOf(0, size) / 2
     }
 
     /** Frees tracks of silent members and leaves call mode when all is quiet. */
     @Synchronized
     fun cleanup() {
         val now = System.currentTimeMillis()
-        val idle = tracks.filterValues { blocked || now - it.lastWrite > IDLE_MS }.keys.toList()
-        idle.forEach { tracks.remove(it)?.track?.release() }
-        if (tracks.isEmpty() && !recording) {
+        val idle = streams.filterValues { blocked || now - it.lastUse > IDLE_MS }.keys.toList()
+        idle.mapNotNull { streams.remove(it) }.forEach {
+            Log.i(TAG, "voice ended: " + it.inbox.lost + " frames lost, cushion " + it.inbox.cushion)
+            it.track.release()
+        }
+        if (streams.isEmpty() && !recording) {
             route.leave()
         }
     }
@@ -196,8 +271,8 @@ class Voice(private val context: Context, private val onFrame: (ByteArray) -> Un
     fun close() {
         recording = false
         player.shutdownNow()
-        tracks.values.forEach { it.track.release() }
-        tracks.clear()
+        streams.values.forEach { it.track.release() }
+        streams.clear()
         route.leave()
     }
 
@@ -211,9 +286,10 @@ class Voice(private val context: Context, private val onFrame: (ByteArray) -> Un
                 .setSampleRate(RATE)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            .setBufferSizeInBytes(maxOf(size, FRAME_BYTES * (Jitter.MAX_FRAMES + 4)))
+            .setBufferSizeInBytes(maxOf(size, FRAME_BYTES * TRACK_FRAMES))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+        track.play()
         return track
     }
 

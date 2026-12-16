@@ -42,7 +42,7 @@ class PacketTest {
         assertNull(Packet.decode(ByteArray(10), 10))
         assertNull(Packet.decode(byteArrayOf(0x50, 1), 2))
         val bad = Packet(Packet.HELLO, 1, 1).encode()
-        bad[1] = 9
+        bad[1] = 10
         assertNull(Packet.decode(bad, bad.size))
     }
     @Test

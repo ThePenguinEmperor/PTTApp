@@ -32,6 +32,32 @@ object Sound {
         return out
     }
 
+    /** Half the sample rate, for apps that know only 8 kHz. */
+    fun halve(pcm: ByteArray): ByteArray {
+        val out = ByteArray(pcm.size / 2)
+        for (i in 0 until pcm.size / 4) {
+            val mean = (sample(pcm, 2 * i) + sample(pcm, 2 * i + 1)) / 2
+            out[2 * i] = mean.toByte()
+            out[2 * i + 1] = (mean shr 8).toByte()
+        }
+        return out
+    }
+
+    /** Twice the sample rate, for sound from such apps. */
+    fun double(pcm: ByteArray): ByteArray {
+        val out = ByteArray(pcm.size * 2)
+        val count = pcm.size / 2
+        for (i in 0 until count) {
+            val value = sample(pcm, i)
+            val between = (value + sample(pcm, minOf(i + 1, count - 1))) / 2
+            out[4 * i] = value.toByte()
+            out[4 * i + 1] = (value shr 8).toByte()
+            out[4 * i + 2] = between.toByte()
+            out[4 * i + 3] = (between shr 8).toByte()
+        }
+        return out
+    }
+
     private fun sample(pcm: ByteArray, index: Int): Int {
         return (pcm[2 * index].toInt() and 0xFF) or (pcm[2 * index + 1].toInt() shl 8)
     }

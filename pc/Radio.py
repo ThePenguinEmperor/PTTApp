@@ -9,11 +9,14 @@ import time
 import random
 
 import Log
+import Ulaw
 import Packet
 import NetInfo
 import Channels
 import Settings
-from Voice import Voice
+import OtaServer
+import VoiceFrame
+from Voice import Voice, double, halve
 from Relay import Relay
 from Link import Link, LAN, NET
 from Members import Members
@@ -29,6 +32,7 @@ INVITE_S = 60.0
 CALL_S = 5.0
 RING_S = 3.0
 NOTICE_S = 8.0
+BUILD_S = 30.0
 
 
 class Radio:
@@ -52,7 +56,12 @@ class Radio:
         self._notice_until = 0.0
         self._last_call = 0.0
         self._last_ring = 0.0
-        self._voice = Voice(self._send_audio)
+        self._outbox = VoiceFrame.Outbox()
+        self._modern = set()
+        self._greeted = set()
+        self._build = 0
+        self._build_at = 0.0
+        self._voice = Voice(self._send_audio, self._send_end, self._ask_again)
         self._link = None
         self._relay = Relay()
         self._rendezvous = None
@@ -119,6 +128,7 @@ class Radio:
         """Starts transmitting; ignored while offline."""
         if self.online and not self.talking:
             self.talking = True
+            self._voice.drop(self.my_id)
             self._voice.beep(True)
             self._voice.set_talk(True)
 
@@ -195,6 +205,7 @@ class Radio:
             self._rendezvous.close()
         self._link = None
         self._rendezvous = None
+        self._greeted.clear()
     # endregion controls
 
     # region traffic
@@ -208,6 +219,7 @@ class Radio:
         if self._link is not None:
             self._check_network()
             self._keep_presence(now)
+            self._check_build(now)
         self._send_invite(now)
 
     def _check_network(self):
@@ -227,6 +239,17 @@ class Radio:
             self._last_keep = now
             self._link.refresh()
             self._link.keep_alive(self._hello())
+
+    def _check_build(self, now):
+        """Tells the channel when a newer phone app was published here."""
+        if now - self._build_at < BUILD_S:
+            return
+        self._build_at = now
+        found = OtaServer.newest(OtaServer.folder())
+        build = found[0] if found else 0
+        if build != self._build:
+            self._build = build
+            self._link.send(self._version())
 
     def _find_members(self):
         """Asks the whole network once who is here; this also introduces this PC to sleeping phones."""
@@ -256,6 +279,9 @@ class Radio:
     def _probe(self):
         return Packet.Packet(Packet.PROBE, self._channel_byte(), self.my_id, self.my_name.encode("utf-8"))
 
+    def _version(self):
+        return Packet.Packet(Packet.VERSION, self._channel_byte(), self.my_id, VoiceFrame.version(self._build))
+
     def _announce(self):
         if self._link is not None and self._rendezvous is not None:
             self._rendezvous.publish(str(self.my_id) + "|" + self._link.candidates() + "|" + self.my_name)
@@ -273,12 +299,58 @@ class Radio:
         if is_new:
             self._announce()
 
-    def _send_audio(self, frame):
-        self.members.heard(self.my_id, time.time())
-        if self._link is not None:
-            self._link.send(Packet.Packet(Packet.AUDIO, self._channel_byte(), self.my_id, frame))
+    def _send_audio(self, pcm):
+        """Sends numbered voice; older apps on the channel also get the voice they know."""
+        now = time.time()
+        self.members.heard(self.my_id, now)
+        body = self._outbox.add(Ulaw.encode(pcm))
+        self._send(Packet.VOICE, body)
+        others = {m["id"] for m in self.members.list(now)} - {self.my_id}
+        if not others or others - self._modern:
+            self._send(Packet.AUDIO, Ulaw.encode(halve(pcm)))
+        self._hear_myself(body)
+
+    def _send_end(self):
+        """Sent twice, since nobody can ask for a lost end."""
+        end = self._outbox.finish()
+        if end is not None:
+            self._send(Packet.VOICE, end)
+            self._send(Packet.VOICE, end)
+            self._hear_myself(end)
+
+    def _hear_myself(self, body):
         if self.settings["hear_self"]:
-            self._voice.play(self.my_id, frame)
+            self._voice.receive(self.my_id, VoiceFrame.read_voice(body), True)
+
+    def _send(self, kind, body):
+        if self._link is not None:
+            self._link.send(Packet.Packet(kind, self._channel_byte(), self.my_id, body))
+
+    def _reply(self, member_id, packet):
+        if self._link is not None:
+            self._link.reply(member_id, packet)
+
+    def _ask_again(self, talker, numbers):
+        if talker in self._modern:
+            self._reply(talker, Packet.Packet(Packet.RESEND, self._channel_byte(), self.my_id, VoiceFrame.resend(talker, numbers)))
+
+    def _on_voice(self, packet, now):
+        frame = VoiceFrame.read_voice(packet.body)
+        if frame is None:
+            return
+        self._modern.add(packet.sender)
+        if frame[2] is not None:
+            self.members.heard(packet.sender, now)
+        if not self.members.is_muted(packet.sender):
+            self._voice.receive(packet.sender, frame)
+
+    def _on_audio(self, packet, now):
+        """Voice from an older app; a newer one sends it beside VOICE for others."""
+        if packet.sender in self._modern:
+            return
+        self.members.heard(packet.sender, now)
+        if not self.members.is_muted(packet.sender):
+            self._voice.play(packet.sender, double(Ulaw.decode(packet.body)))
 
     def _on_packet(self, packet):
         if packet.kind == Packet.INVITE:
@@ -289,14 +361,22 @@ class Radio:
         now = time.time()
         if packet.kind == Packet.HELLO:
             self.members.seen(packet.sender, packet.body.decode("utf-8", "replace"), now)
+            if packet.sender not in self._greeted:
+                self._greeted.add(packet.sender)
+                self._reply(packet.sender, self._version())
         elif packet.kind == Packet.PROBE:
             self.members.seen(packet.sender, packet.body.decode("utf-8", "replace"), now)
-            if self._link is not None:
-                self._link.reply(packet.sender, self._hello())
+            self._reply(packet.sender, self._hello())
+            self._reply(packet.sender, self._version())
         elif packet.kind == Packet.AUDIO:
-            self.members.heard(packet.sender, now)
-            if not self.members.is_muted(packet.sender):
-                self._voice.play(packet.sender, packet.body)
+            self._on_audio(packet, now)
+        elif packet.kind == Packet.VOICE:
+            self._on_voice(packet, now)
+        elif packet.kind == Packet.VERSION:
+            self._modern.add(packet.sender)
+        elif packet.kind == Packet.RESEND:
+            for body in self._outbox.again(VoiceFrame.read_resend(packet.body, self.my_id)):
+                self._reply(packet.sender, Packet.Packet(Packet.VOICE, self._channel_byte(), self.my_id, body))
         elif packet.kind == Packet.CALL:
             self._on_call(packet, now)
         elif packet.kind == Packet.BYE:

@@ -124,7 +124,7 @@ class PttPage {
             oc.object_generate('div', { parent: box, row: 7, col: 1, col_span: 2, text: 'Press Change, then a key or a mouse button (middle, right or side). Hold it in any app to talk.', class_name: 'ptt_muted_text' });
             oc.object_generate('div', { parent: box, row: 8, col: 1, col_span: 2, text: 'SOUND', class_name: 'ptt_section' });
             let holder = oc.object_generate('div', { parent: box, row: 9, col: 1, col_span: 2, sticky: 'w' });
-            new ToggleSwitch(holder, { label: 'Hear myself while talking', checked: state.hear_self, on_change: on => this.api.save_settings(name.value, on) });
+            new ToggleSwitch(holder, { label: 'Hear myself after talking', checked: state.hear_self, on_change: on => this.api.save_settings(name.value, on) });
             oc.object_generate('div', { parent: box, row: 10, col: 1, col_span: 2, text: 'Best with headphones; on speakers it can whistle.', class_name: 'ptt_muted_text' });
         }, { width: 320 }, () => this.on_settings_closed()).open();
     }

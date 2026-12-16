@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
@@ -22,6 +23,8 @@ import java.security.MessageDigest
 
 /**
  * Over the air update from the PC app, over WiFi, Tailscale or USB, else from the latest GitHub release.
+ * A newer build is downloaded at once and installed when the user agrees; "later" asks again in LATER_MS or when
+ * the app opens next.
  * The PC tells its addresses, so one contact at home is enough to find it over Tailscale later.
  * The APK must match the PC's SHA-256, and Android accepts it only when signed with the same key.
  */
@@ -38,11 +41,16 @@ class Updater(private val context: Context) {
         private const val MAX_BYTES = 100000000L
         private const val AGAIN_MS = 60000L
         private const val GITHUB_MS = 86400000L
+        private const val HINT_MS = 900000L
+        const val LATER_MS = 3 * 3600000L
+        const val INSTALL_NOW = "install_now"
         private const val NOTE_ID = 3
         private const val NOTE_CHANNEL = "ptt_update"
         private val HOST = Regex("[A-Za-z0-9.:-]{1,253}")
         @Volatile private var running = false
         private var lastCheck = 0L
+        @Volatile private var hinted = 0L
+        @Volatile private var hintedAt = 0L
 
         // region rules
         /** True when remote version "1.2.10" (a leading "v" allowed) is above local "1.2.9". */
@@ -89,6 +97,57 @@ class Updater(private val context: Context) {
             prefs.edit().putString("update_host", value.trim()).apply()
         }
 
+        /** This app's build number. */
+        fun currentBuild(context: Context): Long {
+            return buildOf(context.packageManager.getPackageInfo(context.packageName, 0))
+        }
+
+        /** The newest build on this phone, installed or downloaded. */
+        fun newest(context: Context): Long {
+            return maxOf(currentBuild(context), ready(context))
+        }
+
+        /** The downloaded build that waits for the user, or 0. */
+        fun ready(context: Context): Long {
+            val build = context.getSharedPreferences("ptt", Context.MODE_PRIVATE).getLong("ready_build", 0L)
+            return if (build > currentBuild(context)) build else 0L
+        }
+
+        /** True when the user should be asked about the downloaded build now. */
+        fun isDue(context: Context): Boolean {
+            val later = context.getSharedPreferences("ptt", Context.MODE_PRIVATE).getLong("update_later", 0L)
+            return ready(context) > 0 && System.currentTimeMillis() >= later
+        }
+
+        /** Asks again after waitMs, or at once for 0. */
+        fun postpone(context: Context, waitMs: Long) {
+            val until = if (waitMs > 0) System.currentTimeMillis() + waitMs else 0L
+            context.getSharedPreferences("ptt", Context.MODE_PRIVATE).edit().putLong("update_later", until).apply()
+            if (waitMs > 0) {
+                context.getSystemService(NotificationManager::class.java).cancel(NOTE_ID)
+                UpdateJob.remind(context, waitMs)
+            }
+        }
+
+        /** Notifies about the downloaded build, with Install and Later. */
+        fun notifyReady(context: Context) {
+            val build = ready(context)
+            if (build == 0L) {
+                return
+            }
+            val open = Intent(context, MainActivity::class.java).putExtra(INSTALL_NOW, true)
+            val later = Intent(context, SystemEvents::class.java).setAction(SystemEvents.LATER)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val install = Notification.Action.Builder(null, "Install", PendingIntent.getActivity(context, NOTE_ID, open, flags)).build()
+            val wait = Notification.Action.Builder(null, "Later", PendingIntent.getBroadcast(context, NOTE_ID, later, flags)).build()
+            notify(context, "PTT build $build is ready", "Install it now, or in 3 hours", Intent(context, MainActivity::class.java), install, wait)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun buildOf(info: PackageInfo): Long {
+            return if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        }
+
         /** The last result in words. */
         fun status(context: Context): String {
             val stored = context.getSharedPreferences("ptt", Context.MODE_PRIVATE).getString("update_status", "")
@@ -96,7 +155,7 @@ class Updater(private val context: Context) {
         }
 
         /** Shows the result of an update; a tap opens what Android still needs from the user. */
-        fun notify(context: Context, title: String, text: String, open: Intent) {
+        fun notify(context: Context, title: String, text: String, open: Intent, vararg actions: Notification.Action) {
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(NOTE_CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT))
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -104,7 +163,8 @@ class Updater(private val context: Context) {
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle(title)
                 .setContentText(text)
-                .setContentIntent(PendingIntent.getActivity(context, NOTE_ID, open, flags))
+                .setContentIntent(PendingIntent.getActivity(context, NOTE_ID + 100, open, flags))
+                .setActions(*actions)
                 .setAutoCancel(true)
                 .build())
         }
@@ -115,7 +175,7 @@ class Updater(private val context: Context) {
 
     // region update
     /**
-     * Looks for a newer build in the background and installs it.
+     * Looks for a newer build in the background and downloads it.
      * @param now the user asked; otherwise a check within the last minute is enough.
      * @param done called on the worker thread at the end.
      */
@@ -135,6 +195,37 @@ class Updater(private val context: Context) {
                 done()
             }
         }, "ptt-update").start()
+    }
+
+    /** A member of the channel knows of this build; looks for it unless it was tried within HINT_MS. */
+    fun onHint(build: Long) {
+        val time = System.currentTimeMillis()
+        if (build <= newest(context) || build == hinted && time - hintedAt < HINT_MS) {
+            return
+        }
+        hinted = build
+        hintedAt = time
+        check(true) {
+            if (!running && build > newest(context)) {
+                notify(context, "A newer PTT is out", "Open PTT on the same WiFi as the PC to get it", Intent(context, MainActivity::class.java))
+            }
+        }
+    }
+
+    /** Installs the downloaded build; call it from an open screen, since Android may ask the user. */
+    fun installReady() {
+        if (PttService.instance?.isVoiceActive() == true) {
+            report("The update waits until nobody talks")
+            return
+        }
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            report("Allow PTT to install apps, then try again")
+            context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.packageName)))
+            return
+        }
+        report("Installing build " + ready(context))
+        prefs.edit().putBoolean("update_asked", false).apply()
+        install(file(), true)
     }
 
     /**
@@ -206,9 +297,13 @@ class Updater(private val context: Context) {
             val list = (0 until learned.length()).map { learned.optString(it) }
             prefs.edit().putString("update_learned", list.joinToString(",")).apply()
         }
-        val found = offer(answer.optLong("version_code"), answer.optLong("size"), answer.optString("sha256"), currentCode())
+        val found = offer(answer.optLong("version_code"), answer.optLong("size"), answer.optString("sha256"), currentBuild(context))
         if (found == null) {
             report("Up to date")
+            return
+        }
+        if (found.versionCode == ready(context) && file().length() == found.size) {
+            report("Build " + found.versionCode + " is ready")
             return
         }
         try {
@@ -219,7 +314,7 @@ class Updater(private val context: Context) {
                 report("The download was damaged, will try again")
                 return
             }
-            startInstall(bytes, "build " + found.versionCode)
+            keep(bytes)
         } catch (e: IOException) {
             Log.e(TAG, "download: " + e.message)
             report("The download failed, will try again")
@@ -236,8 +331,7 @@ class Updater(private val context: Context) {
             val assets = release.getJSONArray("assets")
             val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
                 .firstOrNull { it.getString("name").endsWith(".apk") } ?: return false
-            startInstall(fetch(apk.getString("browser_download_url"), 15000), release.getString("tag_name"))
-            return true
+            return keep(fetch(apk.getString("browser_download_url"), 15000))
         } catch (e: IOException) {
             Log.e(TAG, "github: " + e.message)
         } catch (e: JSONException) {
@@ -246,27 +340,21 @@ class Updater(private val context: Context) {
         return false
     }
 
-    /** Waits for a later check while someone talks, since installing restarts the app. */
-    private fun startInstall(apk: ByteArray, label: String) {
-        if (PttService.instance?.isVoiceActive() == true) {
-            report("Update $label waits until nobody talks")
-            return
-        }
-        if (!context.packageManager.canRequestPackageInstalls()) {
-            val allow = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.packageName))
-            report("Update $label is ready. Allow PTT to install apps, then check again")
-            notify(context, "PTT update ready", "Tap and allow PTT to install apps", allow)
-            return
-        }
-        report("Installing $label")
+    /** Stores a newer APK, then tells the user and the channel; false when the file is not newer. */
+    private fun keep(apk: ByteArray): Boolean {
+        prefs.edit().remove("ready_build").commit()
         file().writeBytes(apk)
-        install(file(), true)
-    }
-
-    private fun currentCode(): Long {
-        val info = context.packageManager.getPackageInfo(context.packageName, 0)
-        @Suppress("DEPRECATION")
-        return if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        val info = context.packageManager.getPackageArchiveInfo(file().path, 0)
+        val build = if (info == null) 0L else buildOf(info)
+        if (info?.packageName != context.packageName || build <= currentBuild(context)) {
+            report("Up to date")
+            return false
+        }
+        prefs.edit().putLong("ready_build", build).putLong("update_later", 0L).commit()
+        report("Build $build is ready")
+        notifyReady(context)
+        PttService.instance?.tellVersion()
+        return true
     }
 
     private fun fetch(url: String, connectMs: Int): ByteArray {

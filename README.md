@@ -18,11 +18,12 @@ Private channels also work over mobile data, directly phone to phone.
   Voice goes directly phone to phone. Rename a channel locally to avoid confusion.
 - **Home screen widget (2x1):** shows the current channel; tap TALK to start, tap STOP to end.
 - **Lock screen button (optional):** a Talk action in the notification, switched on in the app.
-- **Low data:** voice is sent only while talking (8 kHz, about 70 kbit/s). Nothing is sent when quiet.
+- **Low data:** voice is sent only while talking (16 kHz, about 140 kbit/s). Nothing is sent when quiet.
 - **Runs in the background** as a foreground service with a notification, and comes back after a restart or an update.
 - **Low battery:** while nobody talks it runs no timer and keeps nothing awake; an incoming voice wakes the phone.
 - **Headsets and calls:** uses a connected headset, lowers other sound while someone talks, and stays quiet in phone calls.
-- **Clear voice:** noise suppression, automatic gain, and playback that adapts to a poor network.
+- **Clear voice:** noise suppression and automatic gain. Playback waits 1 second, so that lost pieces can be sent again,
+  and up to 3 seconds on a poor network. **Fast voice** in Settings skips the wait.
 - **Talk limit:** stops after 2 minutes, with a warning 10 s before. Switch it off in Settings.
 - **Call everyone:** rings all phones and PCs on the channel.
 - **Live microphone ring:** the talk button shows how loud you are and how long you have talked.
@@ -33,17 +34,19 @@ Private channels also work over mobile data, directly phone to phone.
 - **Minimal screen:** channel picker, push to talk button, and members sorted by last talker.
   A green dot shows who is talking now. Tap a member to mute or unmute them on your phone.
 - **Updates over the air:** the PC app offers the newest build over WiFi, Tailscale or USB. The phone checks when opened and every 6 hours.
+  Whoever knows of a newer build tells the whole channel. Everyone gets **Install** or **Remind me later** (3 hours, or the next time the app opens).
+- **Setup page:** opens with the app while something is missing, says why it matters and opens the right settings screen.
 - **No memory of people:** no accounts, no history, no saved users. A member exists only while online.
   Only your private channels (name and key), the last channel and your settings are saved.
 
 ## Setup
 
 1. Install the app and open it once.
-2. Allow the microphone (and notifications on Android 13 and later).
-3. Pick a channel. Volume keys work right away; no Accessibility setup. Phones on the same WiFi and channel now see each other.
+2. Go through the setup page: microphone, notifications, background, updates.
+3. Pick a channel. Volume keys work right away; no Accessibility setup. Android 12 needs one more switch, see Limits. Phones on the same WiFi and channel now see each other.
 
-On Xiaomi (MIUI), also allow **Autostart** and set battery saver to **No restrictions** for PTT,
-so the system does not stop it in the background.
+On Xiaomi (MIUI), the setup page also asks for **Autostart** and battery saver **No restrictions**,
+so the system does not stop PTT in the background.
 
 ## Using it
 
@@ -58,7 +61,8 @@ so the system does not stop it in the background.
 | Quick settings | Edit the quick settings panel and add the **PTT** tile |
 | Mute a member | Tap them in the list (red dot); tap again to unmute. Forgotten on channel change or restart |
 | Change the volume | Press the volume keys as usual |
-| Hear yourself | **Settings**, **Hear myself while talking** (use headphones) |
+| Hear yourself | **Settings**, **Hear myself after talking**: your message plays when you stop |
+| Check the setup | **Settings**, **Check the setup** |
 | Create a private channel | Pick **+ New channel**, type a name, press Create |
 | Add people | In the channel, press **Invite nearby**. Phones on the same WiFi get a Join prompt for 60 s |
 | Rename or leave | **Rename** (this phone only) or **Leave** (needs a new invite to come back) |
@@ -70,11 +74,14 @@ so the system does not stop it in the background.
 ## Limits
 
 - Volume keys reach PTT through a media session while connected. If a music or video app is playing,
-  it gets the volume keys instead. With the screen off, Android may keep them for the system.
+  it gets the volume keys instead.
+- Android 12 gives volume keys only to apps that play sound. There, the setup page offers **Volume keys on stubborn phones**:
+  PTT plays silence, volume down then up starts talking, and the next press stops. With the screen on you can also hold up.
+  It uses more battery.
 - Widgets cannot sense a held finger, so the widget and lock screen button toggle talking.
 - Private channels over mobile data need UDP hole punching to succeed. It works on most networks and on IPv6.
   Some carriers use strict (symmetric) NAT; two such phones cannot reach each other, and there is no relay.
-- Audio is 8 kHz mu-law, walkie-talkie quality. One minute of talking uses about 0.5 MB.
+- Audio is 16 kHz mu-law. One minute of talking uses about 1 MB. Phones with a build before 1040 get 8 kHz, without resending.
 - Some phones cut the WiFi while asleep and miss voices. For those, turn on **Never sleep** in Settings; it uses more battery.
 - On Android 14 and later, PTT cannot restart by itself after a reboot or update. A notification asks you to tap it.
 - Private channels do not go through the PC; a VPN that blocks UDP stops them.
@@ -93,10 +100,12 @@ so the system does not stop it in the background.
 | Home screen widget and lock screen toggle | `PttWidget.kt` |
 | Microphone, playback and voice codec | `Voice.kt`, `Ulaw.kt` |
 | Live member list | `Members.kt` |
-| Volume key gesture | `VolumeGesture.kt`, `VolumeKeys.kt` |
+| Volume key gesture | `VolumeGesture.kt`, `VolumeKeys.kt`; on Android 12 `PressGesture.kt`, `SilentKeys.kt` |
+| What the phone must allow | `Setup.kt`, `SetupActivity.kt` |
+| Numbered voice, resending, order | `VoiceFrame.kt`, `Outbox.kt`, `Inbox.kt` |
 | The open channel through the PC | `Tunnel.kt`, `NetworkWatch.kt` |
 | Battery: when to wake, locks | `Cadence.kt`, `Power.kt` |
-| Headset, calls, playback timing | `AudioRoute.kt`, `Jitter.kt` |
+| Headset and calls | `AudioRoute.kt` |
 | On/off choices in Settings | `Option.kt` |
 | Loudness, talk time, microphone test | `Sound.kt`, `TalkClock.kt`, `MicTest.kt` |
 | Quick settings tile | `PttTile.kt` |
@@ -105,7 +114,8 @@ so the system does not stop it in the background.
 
 On WiFi, a phone that joins sends a PROBE with its name to the whole network once, on UDP port 40000, and everyone
 answers with a HELLO. While the screen is open it asks again every 15 s, and a silent member drops out after 40 s.
-AUDIO frames of 40 ms go straight to each member, which also wakes sleeping phones. BYE is sent on leaving.
+VOICE frames of 40 ms go straight to each member, which also wakes sleeping phones. They are numbered, and a listener
+asks for missing ones with RESEND. VERSION tells the newest known build. BYE is sent on leaving.
 Through the PC, the same packets use one TCP connection on port 8769.
 
 An invite is an INVITE packet broadcast on the local network with the channel key, for 60 s.
@@ -138,7 +148,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 Unit tests: `./gradlew testDebugUnitTest`.
 
 To publish an update from the PC, run `tools/PublishPhone.ps1`. It builds the APK into `pc/dist/phone-app`,
-and the running PC app offers it. Android asks once to allow installs from PTT; later updates install by themselves.
+and the running PC app offers it. The PC tells the channel about it within 30 s. Android may ask to confirm an install; Xiaomi always does.
 `sh tools/release.sh` still makes a GitHub release, the fallback for phones that cannot find the PC.
 Every release must be signed with the same key as the installed app.
 

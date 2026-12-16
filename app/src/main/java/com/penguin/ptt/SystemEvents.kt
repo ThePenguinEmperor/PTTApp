@@ -15,6 +15,7 @@ class SystemEvents : BroadcastReceiver() {
 
     companion object {
         const val INSTALL = "com.penguin.ptt.INSTALL_STATUS"
+        const val LATER = "com.penguin.ptt.UPDATE_LATER"
         const val QUIET = "quiet"
         private const val TAG = "PttEvents"
     }
@@ -23,6 +24,7 @@ class SystemEvents : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             INSTALL -> onInstall(context, intent)
+            LATER -> Updater.postpone(context, Updater.LATER_MS)
             Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_BOOT_COMPLETED -> restart(context)
         }
     }
@@ -44,20 +46,22 @@ class SystemEvents : BroadcastReceiver() {
         }
     }
 
-    /** Some phones refuse a quiet install; then it is tried once more with Android's own prompt. */
+    /** Some phones, Xiaomi among them, refuse a quiet install; then it is tried once more with Android's own prompt. */
     private fun onInstall(context: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val updater = Updater(context)
+        val prefs = context.getSharedPreferences("ptt", Context.MODE_PRIVATE)
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             @Suppress("DEPRECATION")
             val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
+            prefs.edit().putBoolean("update_asked", true).apply()
             updater.report("Tap Install to finish the update")
             Updater.notify(context, "PTT update ready", "Tap to install", confirm)
             context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } else if (status != PackageInstaller.STATUS_SUCCESS) {
             Log.e(TAG, "install: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
             updater.report("The update was not installed")
-            if (intent.getBooleanExtra(QUIET, false) && status != PackageInstaller.STATUS_FAILURE_ABORTED && updater.file().isFile) {
+            if (intent.getBooleanExtra(QUIET, false) && !prefs.getBoolean("update_asked", false) && updater.file().isFile) {
                 updater.install(updater.file(), false)
             }
         }

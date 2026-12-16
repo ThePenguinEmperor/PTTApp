@@ -17,6 +17,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 /** Settings: this device's name, talking, sound and microphone test, lock screen button, battery and updates. */
 class SettingsActivity : Activity() {
@@ -51,16 +52,18 @@ class SettingsActivity : Activity() {
         root.addView(section("VOLUME KEYS"))
         root.addView(text("Double tap either volume key and hold the second press to talk, from any app, " +
             "while connected. No setup needed. If a music app is playing, it gets the volume keys instead.", 14f, Ui.MUTED))
+        addOption(root, Option.SCREEN_KEYS)
+        root.addView(Ui.button(this, "Check the setup") { checkSetup() })
         root.addView(section("TALKING"))
         listOf(Option.TALK_LIMIT, Option.TAP_TALK).forEach { addOption(root, it) }
         root.addView(section("SOUND"))
-        listOf(Option.LOUD, Option.EARPIECE, Option.VIBRATE, Option.SILENT).forEach { addOption(root, it) }
+        listOf(Option.FAST, Option.LOUD, Option.EARPIECE, Option.VIBRATE, Option.SILENT).forEach { addOption(root, it) }
         selfBox = CheckBox(this)
-        selfBox.text = "Hear myself while talking"
+        selfBox.text = "Hear myself after talking"
         selfBox.setTextColor(android.graphics.Color.WHITE)
         selfBox.setOnClickListener { PttService.instance?.hearSelf = selfBox.isChecked }
         root.addView(selfBox)
-        root.addView(text("Best with headphones; on the speaker it can whistle.", 14f, Ui.MUTED))
+        root.addView(text("Plays your message back when you stop, just as the others get it.", 14f, Ui.MUTED))
         root.addView(Ui.button(this, "Test the microphone") { testMic() })
         micText = text("Speak for 3 seconds and hear how you sound to others.", 14f, Ui.MUTED)
         root.addView(micText)
@@ -115,6 +118,14 @@ class SettingsActivity : Activity() {
         }
         root.addView(box)
         root.addView(text(option.help, 14f, Ui.MUTED))
+    }
+
+    private fun checkSetup() {
+        if (Setup.missing(this).isEmpty()) {
+            Toast.makeText(this, "Everything is set up", Toast.LENGTH_SHORT).show()
+        } else {
+            startActivity(Intent(this, SetupActivity::class.java))
+        }
     }
 
     private fun testMic() {

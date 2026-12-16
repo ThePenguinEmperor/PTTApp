@@ -23,6 +23,7 @@ import android.os.Vibrator
 import android.provider.Settings
 import android.util.Log
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
 /**
@@ -129,6 +130,7 @@ class PttService : Service() {
     @Volatile private var link: Link? = null
     private var network: NetworkWatch? = null
     private var keys: VolumeKeys? = null
+    private var silentKeys: SilentKeys? = null
     @Volatile private var rendezvous: Rendezvous? = null
     private var micReady = false
     @Volatile private var lastVoice = 0L
@@ -144,6 +146,10 @@ class PttService : Service() {
     @Volatile var bypass: Network? = null
         private set
     private val muted = HashSet<Int>()
+    private val outbox = Outbox()
+    /** Members whose app numbers its voice frames. */
+    private val modern = ConcurrentHashMap.newKeySet<Int>()
+    private val greeted = ConcurrentHashMap.newKeySet<Int>()
     private var inviteUntil = 0L
 
     // region lifecycle
@@ -151,10 +157,10 @@ class PttService : Service() {
         super.onCreate()
         instance = this
         myName = deviceName(this)
-        voice = Voice(this, { sendAudio(it) }, { main.post { onMicFail() } })
+        voice = Voice(this, { sendAudio(it) }, { sendEnd() }, { main.post { onMicFail() } }, { talker, numbers -> askAgain(talker, numbers) })
         power = Power(this)
         makeNoteChannels()
-        keys = VolumeKeys(this, this)
+        chooseKeys()
         network = NetworkWatch(this) { onNetworkChanged() }
         val last = getSharedPreferences("ptt", MODE_PRIVATE).getString("last_channel", "")
         val known = channels().firstOrNull { it.key == last }
@@ -185,6 +191,7 @@ class PttService : Service() {
         main.removeCallbacks(talkLimit)
         main.removeCallbacks(talkWarning)
         keys?.close()
+        silentKeys?.close()
         network?.close()
         disconnect()
         voice.close()
@@ -256,6 +263,7 @@ class PttService : Service() {
             return
         }
         talking = true
+        voice.drop(myId)
         lastVoice = System.currentTimeMillis()
         beep(ToneGenerator.TONE_PROP_BEEP)
         vibrate(longArrayOf(0, 35))
@@ -299,6 +307,7 @@ class PttService : Service() {
             myName = name
             members.remove(myId)
             link?.send(hello())
+            link?.send(version())
             announce()
             onTick()
         }
@@ -321,7 +330,7 @@ class PttService : Service() {
         }
     }
 
-    /** Plays your own voice back while talking, kept as a setting. */
+    /** Plays your own message back after you talked, kept as a setting. */
     var hearSelf: Boolean
         get() = getSharedPreferences("ptt", MODE_PRIVATE).getBoolean("hear_self", false)
         set(value) {
@@ -386,9 +395,23 @@ class PttService : Service() {
         main.postDelayed({ changed() }, CALL_MS + 100)
     }
 
-    /** Shows a changed Option on the screen and in the notification. */
+    /** Applies a changed Option and shows it on the screen and in the notification. */
     fun optionsChanged() {
+        chooseKeys()
         changed()
+    }
+
+    private fun chooseKeys() {
+        val silent = Option.SCREEN_KEYS.isOn(this)
+        if (silent && silentKeys == null) {
+            keys?.close()
+            keys = null
+            silentKeys = SilentKeys(this, this)
+        } else if (!silent && keys == null) {
+            silentKeys?.close()
+            silentKeys = null
+            keys = VolumeKeys(this, this)
+        }
     }
 
     private fun onTalkWarning() {
@@ -526,6 +549,7 @@ class PttService : Service() {
         link?.send(Packet(Packet.BYE, channelByte(), myId))
         link?.close()
         link = null
+        greeted.clear()
         tunnel?.close()
         tunnel = null
         lastSweep = 0L
@@ -572,6 +596,7 @@ class PttService : Service() {
         members.clear()
         if (tunnel?.isUp() == true) {
             link?.send(probe())
+            link?.send(version())
         }
         onTick()
     }
@@ -603,6 +628,7 @@ class PttService : Service() {
     private fun findMembers() {
         val ask = probe()
         link?.send(ask)
+        link?.send(version())
         if (mode == Link.LAN) {
             lastSweep = System.currentTimeMillis()
             power.blink(Power.SWEEP_MS)
@@ -632,6 +658,16 @@ class PttService : Service() {
         return Packet(Packet.PROBE, channelByte(), myId, myName.toByteArray(Charsets.UTF_8))
     }
 
+    private fun version(): Packet {
+        return Packet(Packet.VERSION, channelByte(), myId, VoiceFrame.version(Updater.currentBuild(this).toInt(), Updater.newest(this).toInt()))
+    }
+
+    /** Tells everyone on the channel about a newer build this phone found. */
+    fun tellVersion() {
+        link?.send(version())
+        changed()
+    }
+
     private fun announce() {
         val current = link ?: return
         rendezvous?.publish("$myId|${current.candidates()}|$myName")
@@ -654,16 +690,67 @@ class PttService : Service() {
         main.post { onTick() }
     }
 
-    private fun sendAudio(frame: ByteArray) {
+    /** Sends numbered voice; older apps on the channel also get the voice they know. */
+    private fun sendAudio(pcm: ByteArray) {
         lastVoice = System.currentTimeMillis()
         members.heard(myId, lastVoice)
-        link?.send(Packet(Packet.AUDIO, channelByte(), myId, frame))
-        if (hearSelf) {
-            voice.play(myId, frame)
+        val body = outbox.add(Ulaw.encode(pcm))
+        link?.send(Packet(Packet.VOICE, channelByte(), myId, body))
+        val others = members.list(lastVoice).map { it.id } - myId
+        if (others.isEmpty() || !modern.containsAll(others)) {
+            link?.send(Packet(Packet.AUDIO, channelByte(), myId, Ulaw.encode(Sound.halve(pcm))))
+        }
+        hearMyself(body)
+    }
+
+    /** Sent twice, since nobody can ask for a lost end. */
+    private fun sendEnd() {
+        val end = outbox.finish() ?: return
+        repeat(2) { link?.send(Packet(Packet.VOICE, channelByte(), myId, end)) }
+        hearMyself(end)
+    }
+
+    /** Played after talking: the echo canceller would cut up a voice that plays while the microphone is on. */
+    private fun hearMyself(body: ByteArray) {
+        val frame = VoiceFrame.readVoice(body)
+        if (hearSelf && frame != null) {
+            voice.receive(myId, frame, true)
+        }
+    }
+
+    private fun askAgain(talker: Int, numbers: List<Int>) {
+        if (talker in modern) {
+            link?.reply(talker, Packet(Packet.RESEND, channelByte(), myId, VoiceFrame.resend(talker, numbers)))
+        }
+    }
+
+    private fun onVoice(packet: Packet, now: Long) {
+        val frame = VoiceFrame.readVoice(packet.body) ?: return
+        modern.add(packet.sender)
+        if (frame.sound != null) {
+            onHeard(packet.sender, now)
+        }
+        if (isPlayed(packet.sender)) {
+            voice.receive(packet.sender, frame)
         }
     }
 
     private fun onAudio(packet: Packet, now: Long) {
+        if (packet.sender in modern) {
+            return
+        }
+        onHeard(packet.sender, now)
+        if (isPlayed(packet.sender)) {
+            voice.play(packet.sender, Sound.double(Ulaw.decode(packet.body)))
+        }
+    }
+
+    private fun isPlayed(id: Int): Boolean {
+        return !isMuted(id) && !Option.SILENT.isOn(this)
+    }
+
+    /** Wakes the phone for a message and shows who talks. */
+    private fun onHeard(sender: Int, now: Long) {
         val quiet = now - lastVoice > VOICE_HOLD_MS
         val wasTalking = members.talker(now, myId) != null
         lastVoice = now
@@ -671,11 +758,18 @@ class PttService : Service() {
             power.apply(Cadence.need(onChange != null, true, false, alwaysReady))
             main.post { onTick() }
         }
-        members.heard(packet.sender, now)
-        val heard = !isMuted(packet.sender)
-        if (heard && quiet && Option.VIBRATE.isOn(this)) vibrate(longArrayOf(0, 60))
-        if (heard && !Option.SILENT.isOn(this)) voice.play(packet.sender, packet.body)
-        if (!wasTalking) changed()
+        members.heard(sender, now)
+        if (quiet && !isMuted(sender) && Option.VIBRATE.isOn(this)) {
+            vibrate(longArrayOf(0, 60))
+        }
+        if (!wasTalking) {
+            changed()
+        }
+    }
+
+    private fun onVersion(packet: Packet) {
+        modern.add(packet.sender)
+        Updater(this).onHint(VoiceFrame.readNewest(packet.body).toLong())
     }
 
     private fun onPacket(packet: Packet) {
@@ -689,13 +783,24 @@ class PttService : Service() {
         }
         val now = System.currentTimeMillis()
         when (packet.type) {
-            Packet.HELLO -> members.seen(packet.sender, String(packet.body, Charsets.UTF_8), now)
+            Packet.HELLO -> {
+                members.seen(packet.sender, String(packet.body, Charsets.UTF_8), now)
+                if (greeted.add(packet.sender)) {
+                    link?.reply(packet.sender, version())
+                }
+            }
             Packet.PROBE -> {
                 members.seen(packet.sender, String(packet.body, Charsets.UTF_8), now)
                 link?.reply(packet.sender, hello())
+                link?.reply(packet.sender, version())
             }
             Packet.AUDIO -> onAudio(packet, now)
             Packet.CALL -> onCall(packet)
+            Packet.VERSION -> onVersion(packet)
+            Packet.VOICE -> onVoice(packet, now)
+            Packet.RESEND -> outbox.again(VoiceFrame.readResend(packet.body, myId)).forEach {
+                link?.reply(packet.sender, Packet(Packet.VOICE, channelByte(), myId, it))
+            }
             Packet.BYE -> {
                 members.remove(packet.sender)
                 link?.removePeer(packet.sender)

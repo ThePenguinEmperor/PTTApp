@@ -7,6 +7,7 @@ import java.nio.ByteBuffer
  * The body is the sender name for HELLO, mu-law for AUDIO, empty for BYE,
  * "key|channel name|sender name" for INVITE (local network only), and the sender name for PROBE,
  * which asks the receiver to answer with a HELLO, and for CALL, which rings everyone on the channel.
+ * VoiceFrame describes the bodies of VERSION, VOICE and RESEND. AUDIO is the older 8 kHz voice without numbers.
  */
 class Packet(val type: Int, val channel: Int, val sender: Int, val body: ByteArray = ByteArray(0)) {
 
@@ -17,6 +18,9 @@ class Packet(val type: Int, val channel: Int, val sender: Int, val body: ByteArr
         const val INVITE = 4
         const val PROBE = 5
         const val CALL = 6
+        const val VERSION = 7
+        const val VOICE = 8
+        const val RESEND = 9
         const val HEADER = 7
         private const val MAGIC: Byte = 0x50
 
@@ -29,7 +33,7 @@ class Packet(val type: Int, val channel: Int, val sender: Int, val body: ByteArr
             val type = buffer.get().toInt()
             val channel = buffer.get().toInt()
             val sender = buffer.getInt()
-            if (type !in HELLO..CALL) {
+            if (type !in HELLO..RESEND) {
                 return null
             }
             return Packet(type, channel, sender, data.copyOfRange(HEADER, length))

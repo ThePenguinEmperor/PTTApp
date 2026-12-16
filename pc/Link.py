@@ -1,7 +1,7 @@
 """
 Serverless UDP transport, same as the Android app.
 A LAN socket on PORT always runs, so LAN invites arrive in either mode.
-LAN: HELLO and BYE are broadcast to every local subnet; AUDIO goes unicast to each known member, because a
+LAN: HELLO and BYE are broadcast to every local subnet; voice goes unicast to each known member, because a
 sleeping phone gets no broadcasts, falling back to broadcast. It is sent from and received on the PORT socket,
 as the phones expect. NET: direct peer to peer from a second, dual stack socket.
 The relay passes the WiFi channel on to phones that reach only this PC, in either mode.
@@ -146,7 +146,7 @@ class Link:
     def _lan_targets(self, kind):
         with self._lock:
             known = list(set(self._lan_peers.values()))
-        if kind == Packet.AUDIO:
+        if kind in (Packet.AUDIO, Packet.VOICE):
             return known or self._broadcasts
         return self._broadcasts + known
 

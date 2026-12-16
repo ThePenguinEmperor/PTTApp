@@ -38,7 +38,7 @@ class TestPacket(unittest.TestCase):
         self.assertIsNone(Packet.Packet.decode(bytes(10)))
         self.assertIsNone(Packet.Packet.decode(b"\x50\x01"))
         bad = bytearray(Packet.Packet(Packet.HELLO, 1, 1).encode())
-        bad[1] = 9
+        bad[1] = 10
         self.assertIsNone(Packet.Packet.decode(bytes(bad)))
     # endregion cases
 

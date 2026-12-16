@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 2
-        versionName = "0.3.0"
+        versionName = "0.4.0"
         resValue("string", "update_hosts", (findProperty("updateHosts") as String?) ?: "")
     }
 

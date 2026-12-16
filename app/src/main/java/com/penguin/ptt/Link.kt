@@ -32,6 +32,7 @@ class Link(private val mode: Int, private val selfId: Int, private val wifi: Net
         const val LAN = 0
         const val NET = 1
         const val PORT = 40000
+        private val DIRECT = setOf(Packet.AUDIO, Packet.VOICE)
         private const val TAG = "PttLink"
         private const val FAR_PEER_MS = 90000L
 
@@ -95,7 +96,7 @@ class Link(private val mode: Int, private val selfId: Int, private val wifi: Net
         queue {
             val targets = when {
                 mode == NET -> netTargets { true }
-                packet.type == Packet.AUDIO -> knownLan().ifEmpty { broadcasts }
+                packet.type in DIRECT -> knownLan().ifEmpty { broadcasts }
                 else -> broadcasts + knownLan()
             }
             targets.forEach { sendTo(data, it) }

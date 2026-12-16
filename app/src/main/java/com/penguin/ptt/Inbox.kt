@@ -42,7 +42,7 @@ class Inbox(private val least: Int, private val most: Int) {
     fun put(first: Int, number: Int, frame: ByteArray?, now: Long) {
         val at = place(number)
         val start = at - ((number - first) and 0xFFFF)
-        if (expected < 0 || frames.isEmpty() && start > expected || at - expected > MAX_JUMP) {
+        if (expected < 0 || frames.isEmpty() && start > expected || at - highest > MAX_JUMP) {
             frames.clear()
             expected = if (at - start <= MAX_JUMP) start else at
             highest = expected
@@ -102,7 +102,7 @@ class Inbox(private val least: Int, private val most: Int) {
 
     private fun isReady(now: Long): Boolean {
         val waiting = highest - expected
-        val complete = end == highest && (expected until highest).all { it in frames }
+        val complete = waiting > 0 && end == highest && (expected until highest).all { it in frames }
         return waiting > 0 && (waiting >= cushion || complete || now - lastAt > GAP_MS)
     }
 

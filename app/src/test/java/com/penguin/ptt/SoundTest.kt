@@ -1,11 +1,12 @@
 package com.penguin.ptt
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Covers loudness measuring and boosting.
+ * Covers loudness measuring, boosting and the two sample rates.
  * Run: ./gradlew testDebugUnitTest --tests "*SoundTest"
  */
 class SoundTest {
@@ -39,4 +40,13 @@ class SoundTest {
         assertTrue(value(Sound.boost(pcm(-32768))) in -32768..-32000)
     }
     // endregion loudness
+
+    // region rates
+    @Test
+    fun halvingUndoesDoubling() {
+        val steady = pcm(1000) + pcm(1000) + pcm(1000)
+        assertEquals(steady.size * 2, Sound.double(steady).size)
+        assertArrayEquals(steady, Sound.halve(Sound.double(steady)))
+    }
+    // endregion rates
 }

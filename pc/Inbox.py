@@ -34,7 +34,7 @@ class Inbox:
         """Adds a frame, or the end of a message when frame is None; numbers are 16 bit, first starts the message."""
         at = self._place(number)
         start = at - ((number - first) & 0xFFFF)
-        if self._expected < 0 or not self._frames and start > self._expected or at - self._expected > MAX_JUMP:
+        if self._expected < 0 or not self._frames and start > self._expected or at - self._highest > MAX_JUMP:
             self._frames.clear()
             self._expected = start if at - start <= MAX_JUMP else at
             self._highest = self._expected
@@ -82,7 +82,7 @@ class Inbox:
 
     def _is_ready(self, now):
         waiting = self._highest - self._expected
-        complete = self._end == self._highest and all(at in self._frames for at in range(self._expected, self._highest))
+        complete = waiting > 0 and self._end == self._highest and all(at in self._frames for at in range(self._expected, self._highest))
         return waiting > 0 and (waiting >= self.cushion or complete or now - self._last_at > GAP_S)
 
     def _replace(self):
