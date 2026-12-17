@@ -43,7 +43,8 @@ class PttPage {
         this.key_label = oc.object_generate('div', { parent: 'ptt_app', row: 3, col: 1, sticky: 'w', class_name: 'ptt_muted_text' });
         this.online_button = oc.object_generate('button', { parent: 'ptt_app', row: 3, col: 2, class_name: 'ptt_small', events: { click: () => this.on_online() } });
         oc.object_generate('button', { parent: 'ptt_app', row: 3, col: 3, text: 'Settings', class_name: 'ptt_small', events: { click: () => this.open_settings() } });
-        this.status_label = oc.object_generate('div', { parent: 'ptt_app', row: 4, col: 1, col_span: 3, sticky: 'w', class_name: 'ptt_muted_text' });
+        this.status_label = oc.object_generate('div', { parent: 'ptt_app', row: 4, col: 1, col_span: 2, sticky: 'w', class_name: 'ptt_muted_text' });
+        this.call_button = oc.object_generate('button', { parent: 'ptt_app', row: 4, col: 3, text: 'Call all', class_name: 'ptt_small', events: { click: () => this.api.call() } });
         this.member_list = oc.object_generate('div', { parent: 'ptt_app', row: 5, col: 1, col_span: 3, sticky: 'nsew', class_name: 'ptt_members' });
     }
 
@@ -60,8 +61,9 @@ class PttPage {
         this.talk_button.disabled = !state.online;
         this.key_label.textContent = state.choosing_key ? 'Press a key...' : 'Hold ' + state.key_name + ' in any app to talk';
         this.online_button.textContent = state.online ? 'Disconnect' : 'Connect';
+        this.call_button.disabled = !state.online;
         this.status_label.textContent = state.online
-            ? state.where + ' - ' + state.members.length + ' online' + (state.inviting ? ' - inviting nearby' : '')
+            ? state.notice || state.where + ' - ' + state.members.length + ' online' + (state.inviting ? ' - inviting nearby' : '')
             : 'Offline - press Connect';
         this.render_members(state.members);
         if (state.invite && state.invite.key !== this.asked_invite) {
@@ -103,7 +105,7 @@ class PttPage {
     // #endregion layout
 
     /**
-     * Opens the settings popup: name, hear yourself and the talk key, saved at once on change.
+     * Opens the settings popup: name, hear yourself, the talk key and starting with Windows, saved at once on change.
      */
     open_settings() {
         let state = this.state;
@@ -122,8 +124,12 @@ class PttPage {
             oc.object_generate('div', { parent: box, row: 7, col: 1, col_span: 2, text: 'Press Change, then a key or a mouse button (middle, right or side). Hold it in any app to talk.', class_name: 'ptt_muted_text' });
             oc.object_generate('div', { parent: box, row: 8, col: 1, col_span: 2, text: 'SOUND', class_name: 'ptt_section' });
             let holder = oc.object_generate('div', { parent: box, row: 9, col: 1, col_span: 2, sticky: 'w' });
-            new ToggleSwitch(holder, { label: 'Hear myself while talking', checked: state.hear_self, on_change: on => this.api.save_settings(name.value, on) });
-            oc.object_generate('div', { parent: box, row: 10, col: 1, col_span: 2, text: 'Best with headphones; on speakers it can whistle.', class_name: 'ptt_muted_text' });
+            new ToggleSwitch(holder, { label: 'Hear myself after talking', checked: state.hear_self, on_change: on => this.api.save_settings(name.value, on) });
+            oc.object_generate('div', { parent: box, row: 10, col: 1, col_span: 2, text: 'Plays your message back when you stop, just as the others get it.', class_name: 'ptt_muted_text' });
+            oc.object_generate('div', { parent: box, row: 11, col: 1, col_span: 2, text: 'WINDOWS', class_name: 'ptt_section' });
+            let starter = oc.object_generate('div', { parent: box, row: 12, col: 1, col_span: 2, sticky: 'w' });
+            new ToggleSwitch(starter, { label: 'Start with Windows', checked: state.autostart, on_change: on => this.api.set_autostart(on) });
+            oc.object_generate('div', { parent: box, row: 13, col: 1, col_span: 2, text: 'Starts in the tray, so phones behind a VPN and updates always find this PC.', class_name: 'ptt_muted_text' });
         }, { width: 320 }, () => this.on_settings_closed()).open();
     }
 

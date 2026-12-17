@@ -1,6 +1,6 @@
 """
 PTT for Windows, the companion of the Android app: a pywebview window built with jinker.
-Run the built PTT.exe, or from source: pythonw PttPc.py. Closing the window hides it in the tray.
+Run the built PTT.exe, or from source: pythonw PttPc.py. Closing the window hides it in the tray; --tray starts it there.
 """
 
 import os
@@ -11,6 +11,8 @@ import threading
 
 import webview
 
+import Autostart
+import OtaServer
 from Tray import Tray
 from Link import LAN, NET
 from Radio import Radio, TICK_S
@@ -48,9 +50,10 @@ class PttApi:
                    for m in radio.members.list(time.time())]
         return {"online": radio.online, "talking": radio.talking, "selected": selected, "saved": current is not None,
                 "choices": ["WiFi - everyone here"] + ["# " + c["name"] for c in radio.channels],
-                "where": self._where(), "inviting": time.time() < radio.invite_until, "members": members,
+                "where": self._where(), "notice": radio.notice(), "inviting": time.time() < radio.invite_until, "members": members,
                 "key_name": radio.settings["key_name"], "choosing_key": self._choosing_key,
                 "name": radio.settings["name"], "shown_name": radio.my_name, "hear_self": radio.settings["hear_self"],
+                "autostart": Autostart.is_on(),
                 "invite": dict(radio.invites[0]) if radio.invites else None}
 
     def choose(self, index):
@@ -63,6 +66,10 @@ class PttApi:
     def create_channel(self, name):
         """Saves a new private channel and joins it."""
         self.radio.create_channel(name)
+
+    def call(self):
+        """Rings everyone on the channel."""
+        self.radio.call()
 
     def invite(self):
         """Broadcasts invites to the current private channel for 60 s."""
@@ -115,14 +122,22 @@ class PttApi:
         """Saves this PC's name and the hear yourself option."""
         settings = self.radio.settings
         self.radio.update_settings(str(name), bool(hear_self), settings["key_code"], settings["key_name"])
+
+    def set_autostart(self, on):
+        """Starts PTT with Windows, or no longer."""
+        Autostart.set_on(bool(on))
     # endregion page_calls
 
     # region app
     def run(self):
         """Opens the window and the tray, then blocks until Quit."""
+        hidden = Autostart.TRAY in sys.argv
+        self.radio.set_watched(not hidden)
         self._window = webview.create_window("PTT", resource_path(os.path.join("web", "index.html")), js_api=self,
-                                             width=380, height=560, min_size=(320, 420))
+                                             width=380, height=560, min_size=(320, 420), hidden=hidden)
         self._window.events.closing += self._on_closing
+        self._window.events.minimized += lambda: self.radio.set_watched(False)
+        self._window.events.restored += lambda: self.radio.set_watched(True)
         self._tray = Tray("PTT", resource_path("Ptt.ico"), self._tray_menu, self._on_tray)
         threading.Thread(target=self._timer_loop, daemon=True).start()
         webview.start()
@@ -147,7 +162,7 @@ class PttApi:
             if time.time() - last_tick >= TICK_S:
                 last_tick = time.time()
                 self.radio.tick()
-                status = self._where() + " - " + str(len(self.radio.members.list(last_tick))) + " online" if self.radio.online else "Offline"
+                status = self._where() if self.radio.online else "Offline"
                 self._tray.set_tip("PTT: " + status)
             time.sleep(POLL_S)
 
@@ -156,6 +171,7 @@ class PttApi:
         if self._quitting:
             return True
         self._window.hide()
+        self.radio.set_watched(False)
         return False
 
     def _tray_menu(self):
@@ -165,6 +181,7 @@ class PttApi:
         if command == "show":
             self._window.show()
             self._window.restore()
+            self.radio.set_watched(True)
         elif command == "online":
             self.toggle_online(self.get_state()["selected"])
         elif command == "quit":
@@ -199,4 +216,5 @@ if __name__ == "__main__":
     if instance is None:
         show_first_instance()
     else:
+        OtaServer.start()
         PttApi().run()

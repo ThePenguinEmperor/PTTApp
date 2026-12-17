@@ -11,8 +11,18 @@ android {
         applicationId = "com.penguin.ptt"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 2
+        versionName = "0.4.0"
+        resValue("string", "update_hosts", (findProperty("updateHosts") as String?) ?: "")
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     compileOptions {

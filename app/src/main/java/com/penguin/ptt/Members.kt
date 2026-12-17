@@ -43,12 +43,28 @@ class Members {
         table.remove(id)
     }
 
+    /** Gives everyone graceMs from now to answer before they time out. */
+    @Synchronized
+    fun grace(now: Long, graceMs: Long) {
+        val seen = now - timeoutMs + graceMs
+        table.keys.toList().forEach { id ->
+            table[id]?.let { table[id] = it.copy(lastSeen = maxOf(it.lastSeen, seen)) }
+        }
+    }
+
     /** Forgets everyone, used when the channel changes. */
     @Synchronized
     fun clear() {
         table.clear()
     }
     // endregion updates
+
+    /** The name of someone else talking now, or null. */
+    @Synchronized
+    fun talker(now: Long, myId: Int): String? {
+        val latest = table.values.filter { it.id != myId && it.isTalking(now) }.maxByOrNull { it.lastTalk }
+        return latest?.name
+    }
 
     /** Drops timed out members and returns the rest, last talker first, then by name. */
     @Synchronized

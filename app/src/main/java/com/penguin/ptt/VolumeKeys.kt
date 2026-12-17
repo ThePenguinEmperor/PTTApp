@@ -7,6 +7,7 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 
@@ -24,6 +25,7 @@ class VolumeKeys(context: Context, private val service: PttService) {
     }
 
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val power = context.getSystemService(PowerManager::class.java)
     private val session = MediaSession(context, "ptt-keys")
     private val gesture = VolumeGesture()
     private val main = Handler(Looper.getMainLooper())
@@ -75,11 +77,12 @@ class VolumeKeys(context: Context, private val service: PttService) {
         }
     }
 
+    /** Ends talking when the release got lost. With the screen off a held key does not repeat, so silence means nothing. */
     private fun checkSilence() {
         if (!service.talking || heldKey == 0) {
             return
         }
-        if (SystemClock.uptimeMillis() - lastEvent > SILENCE_MS) {
+        if (power.isInteractive && SystemClock.uptimeMillis() - lastEvent > SILENCE_MS) {
             onAdjust(0)
         } else {
             main.postDelayed(watchdog, 200)

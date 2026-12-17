@@ -35,6 +35,13 @@ class Members:
             self._table.pop(member_id, None)
             self._muted.discard(member_id)
 
+    def grace(self, now, grace_s):
+        """Gives everyone grace_s from now to answer before they time out."""
+        seen = now - self.timeout_s + grace_s
+        with self._lock:
+            for member in self._table.values():
+                member["last_seen"] = max(member["last_seen"], seen)
+
     def clear(self):
         """Forgets everyone, used when the channel changes."""
         with self._lock:

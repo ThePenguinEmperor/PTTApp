@@ -35,6 +35,13 @@ class TestMembers(unittest.TestCase):
         members.seen(1, "Bob", 0.0)
         self.assertEqual([], members.list(7.0))
 
+    def test_grace_lets_stale_members_answer(self):
+        members = Members()
+        members.seen(1, "Bob", 0.0)
+        members.grace(100.0, 2.0)
+        self.assertEqual(1, len(members.list(101.0)))
+        self.assertEqual([], members.list(103.0))
+
     def test_mute_toggles_and_clears(self):
         members = Members()
         members.seen(1, "Bob", 0.0)

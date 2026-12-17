@@ -8,7 +8,6 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
@@ -31,6 +30,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val WIFI_CHANNELS = 1
+        private const val LEVEL_MS = 80L
+        private const val RING_DP = 18
         private val BACKGROUND = Color.rgb(16, 20, 24)
         private val CARD = Color.rgb(28, 34, 40)
         private val MUTED = Color.rgb(140, 150, 160)
@@ -41,10 +42,19 @@ class MainActivity : Activity() {
 
     private lateinit var picker: Spinner
     private lateinit var info: TextView
+    private lateinit var status: TextView
+    private val retryWatch = Runnable { watch() }
+    private var open = false
+    private var inside = false
+    private var updateDialog: AlertDialog? = null
+    private var shownMembers = ""
     private lateinit var inviteButton: Button
     private lateinit var leaveButton: Button
     private lateinit var renameButton: Button
     private lateinit var powerButton: Button
+    private lateinit var callButton: Button
+    private lateinit var silentButton: Button
+    private val redrawTalk = Runnable { showTalk() }
     private lateinit var body: LinearLayout
     private lateinit var talkButton: Button
     private lateinit var rows: ArrayAdapter<Member>
@@ -55,49 +65,79 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildScreen()
-        Updater(this).check()
-        val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 33) {
-            needed.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(needed.toTypedArray(), 1)
-        } else if (PttService.isOnline(this)) {
-            startService()
-        }
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startService()
-        } else {
-            info.text = "Microphone permission is needed to talk."
-        }
+        UpdateJob.schedule(this)
+        offerSetup()
+        onOpened(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == Updater.ACTION) {
-            Updater.onStatus(this, intent)
+        onOpened(intent)
+    }
+
+    /** A postponed update is offered again when the app is opened, but not on the way back from its other screens. */
+    override fun onRestart() {
+        super.onRestart()
+        if (!inside) {
+            Updater.postpone(this, 0L)
+            offerSetup()
+            return
         }
+        inside = false
+    }
+
+    private fun offerSetup() {
+        if (Setup.missing(this).isNotEmpty()) {
+            openOwn(SetupActivity::class.java)
+        }
+    }
+
+    private fun onOpened(from: Intent) {
+        Updater.postpone(this, 0L)
+        if (from.getBooleanExtra(Updater.INSTALL_NOW, false)) {
+            from.removeExtra(Updater.INSTALL_NOW)
+            install()
+        }
+    }
+
+    private fun openOwn(screen: Class<*>) {
+        inside = true
+        startActivity(Intent(this, screen))
     }
 
     override fun onResume() {
         super.onResume()
-        PttService.instance?.onChange = { refresh() }
+        open = true
         saved = null
+        PttService.start(this, true)
+        watch()
         refresh()
+        showUpdate()
+        Updater(this).check(false) { runOnUiThread { showUpdate() } }
     }
 
     override fun onPause() {
-        PttService.instance?.onChange = null
+        open = false
+        talkButton.removeCallbacks(redrawTalk)
+        PttService.instance?.watch(null)
         super.onPause()
     }
 
     private fun startService() {
         PttService.setOnline(this, true)
-        startForegroundService(Intent(this, PttService::class.java))
-        talkButton.postDelayed({ onResume() }, 300)
+        PttService.start(this, true)
+        watch()
+    }
+
+    /** Connects this screen to the service, trying again while it is still starting. */
+    private fun watch() {
+        val service = PttService.instance
+        if (service != null) {
+            if (open) service.watch { refresh() }
+        } else if (open && PttService.isOnline(this)) {
+            talkButton.removeCallbacks(retryWatch)
+            talkButton.postDelayed(retryWatch, 200)
+        }
     }
     // endregion lifecycle
 
@@ -116,7 +156,7 @@ class MainActivity : Activity() {
         val header = LinearLayout(this)
         header.gravity = Gravity.CENTER_VERTICAL
         header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(button("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) })
+        header.addView(button("Settings") { openOwn(SettingsActivity::class.java) })
         header.addView(powerButton)
         body = LinearLayout(this)
         body.orientation = LinearLayout.VERTICAL
@@ -138,15 +178,26 @@ class MainActivity : Activity() {
         actions.addView(inviteButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f))
         actions.addView(renameButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         actions.addView(leaveButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        status = TextView(this)
+        status.setTextColor(Color.rgb(255, 183, 77))
+        status.setPadding(dp(4), 0, dp(4), dp(8))
         val channelCard = card()
         channelCard.addView(picker)
         channelCard.addView(info)
+        channelCard.addView(status)
         channelCard.addView(actions)
         val membersLabel = TextView(this)
         membersLabel.text = "MEMBERS"
         membersLabel.setTextColor(MUTED)
         membersLabel.textSize = 12f
-        membersLabel.setPadding(dp(4), dp(16), 0, dp(6))
+        callButton = button("Call everyone") { PttService.instance?.call() }
+        silentButton = button("Silent") { toggleSilent() }
+        val membersHeader = LinearLayout(this)
+        membersHeader.gravity = Gravity.CENTER_VERTICAL
+        membersHeader.setPadding(dp(4), dp(6), 0, 0)
+        membersHeader.addView(membersLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        membersHeader.addView(callButton)
+        membersHeader.addView(silentButton)
         rows = MemberAdapter()
         val list = ListView(this)
         list.adapter = rows
@@ -165,11 +216,11 @@ class MainActivity : Activity() {
         talkParams.topMargin = dp(20)
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
         body.addView(channelCard)
-        body.addView(membersLabel)
+        body.addView(membersHeader)
         body.addView(listCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         body.addView(talkButton, talkParams)
         root.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        setContentView(root)
+        setContentView(Ui.page(this, root))
     }
 
     private fun card(): LinearLayout {
@@ -221,15 +272,67 @@ class MainActivity : Activity() {
         renameButton.visibility = inviteButton.visibility
         inviteButton.isEnabled = !service.isInviting()
         inviteButton.text = if (service.isInviting()) "Inviting..." else "Invite nearby"
-        info.text = if (inSaved) "Private channel. Works on WiFi and mobile data." else "Open to everyone on this WiFi. Double tap a volume key and hold to talk."
+        val keys = if (Option.SCREEN_KEYS.isOn(this)) "Press volume down, then up to talk." else "Double tap a volume key and hold to talk."
+        info.text = (if (inSaved) "Private channel. Works on WiFi and mobile data. " else "Open to everyone on this WiFi. ") + keys
+        callButton.isEnabled = service.canCall()
+        callButton.setTextColor(if (service.canCall()) ACCENT else MUTED)
+        silentButton.text = if (Option.SILENT.isOn(this)) "Silent: on" else "Silent: off"
+        showTalk()
+        val problem = service.status()
+        status.text = problem
+        status.visibility = if (problem.isEmpty()) View.INVISIBLE else View.VISIBLE
+        showMembers(service)
+        showInvite(service)
+        showUpdate()
+    }
+
+    private fun showUpdate() {
+        if (!open || updateDialog?.isShowing == true || !Updater.isDue(this)) {
+            return
+        }
+        updateDialog = AlertDialog.Builder(this)
+            .setTitle("A new PTT is ready")
+            .setMessage("Build " + Updater.ready(this) + " is downloaded. Installing takes a few seconds, then open PTT again.")
+            .setPositiveButton("Install") { _, _ -> install() }
+            .setNegativeButton("Remind me later") { _, _ -> Updater.postpone(this, Updater.LATER_MS) }
+            .setCancelable(false)
+            .show()
+    }
+
+    /** When the install does not happen, the question comes back like after "later". */
+    private fun install() {
+        Updater.postpone(this, Updater.LATER_MS)
+        Updater(this).installReady()
+    }
+
+    /** Draws the talk button; while talking its ring follows the microphone, so it redraws itself. */
+    private fun showTalk() {
+        val service = PttService.instance ?: return
         val circle = GradientDrawable()
         circle.shape = GradientDrawable.OVAL
         circle.setColor(if (service.talking) LIVE else IDLE)
+        circle.setStroke(dp(RING_DP) * service.micLevel() / 100, Color.rgb(255, 171, 145))
         talkButton.background = circle
-        talkButton.text = if (service.talking) "TALKING" else "HOLD\nTO TALK"
-        rows.clear()
-        rows.addAll(service.members.list(System.currentTimeMillis()))
-        showInvite(service)
+        talkButton.text = when {
+            service.talking -> service.talkLabel()
+            Option.TAP_TALK.isOn(this) -> "TAP\nTO TALK"
+            else -> "HOLD\nTO TALK"
+        }
+        talkButton.removeCallbacks(redrawTalk)
+        if (open && service.talking) {
+            talkButton.postDelayed(redrawTalk, LEVEL_MS)
+        }
+    }
+
+    private fun showMembers(service: PttService) {
+        val now = System.currentTimeMillis()
+        val list = service.members.list(now)
+        val shown = list.joinToString("\n") { it.id.toString() + it.name + it.isTalking(now) + service.isMuted(it.id) }
+        if (shown != shownMembers) {
+            shownMembers = shown
+            rows.clear()
+            rows.addAll(list)
+        }
     }
 
     private fun showInvite(service: PttService) {
@@ -303,12 +406,20 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun toggleSilent() {
+        val silent = Option.SILENT.isOn(this)
+        Option.SILENT.set(this, !silent)
+        PttService.instance?.optionsChanged()
+    }
+
     private fun onPower() {
         val service = PttService.instance
         if (service != null) {
             service.goOffline()
         } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startService()
+        } else {
+            openOwn(SetupActivity::class.java)
         }
     }
 
@@ -322,6 +433,10 @@ class MainActivity : Activity() {
 
     private fun onTalkTouch(event: MotionEvent): Boolean {
         val service = PttService.instance ?: return false
+        if (Option.TAP_TALK.isOn(this)) {
+            if (event.action == MotionEvent.ACTION_DOWN) service.toggleTalk()
+            return true
+        }
         when (event.action) {
             MotionEvent.ACTION_DOWN -> service.startTalk()
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> service.stopTalk()
