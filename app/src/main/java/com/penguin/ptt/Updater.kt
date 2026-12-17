@@ -119,6 +119,13 @@ class Updater(private val context: Context) {
             return ready(context) > 0 && System.currentTimeMillis() >= later
         }
 
+        /** Takes away a notice that is out of date after an update or restart. */
+        fun clear(context: Context) {
+            if (ready(context) == 0L) {
+                context.getSystemService(NotificationManager::class.java).cancel(NOTE_ID)
+            }
+        }
+
         /** Asks again after waitMs, or at once for 0. */
         fun postpone(context: Context, waitMs: Long) {
             val until = if (waitMs > 0) System.currentTimeMillis() + waitMs else 0L

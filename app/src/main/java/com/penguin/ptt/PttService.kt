@@ -46,6 +46,7 @@ class PttService : Service() {
         private const val SWEEP_MS = 600000L
         private const val INVITE_SWEEP_MS = 20000L
         private const val STUN_MS = 300000L
+        private const val FIND_MS = 60000L
         private const val PROBLEM_MS = 8000L
         private const val RING_MS = 3000L
         private const val RECONNECT_ID = 2
@@ -136,6 +137,7 @@ class PttService : Service() {
     @Volatile private var lastVoice = 0L
     private var lastProbe = 0L
     private var lastSweep = 0L
+    private var lastFind = 0L
     private var lastKeep = 0L
     private var lastStun = 0L
     private var problem = ""
@@ -592,6 +594,16 @@ class PttService : Service() {
         link?.tunnel = tunnel
     }
 
+    /** Someone new asks who is here: perhaps the PC that was missing. Asked at most every FIND_MS. */
+    private fun findPc() {
+        val now = System.currentTimeMillis()
+        if (tunnel?.isUp() == false && now - lastFind >= FIND_MS) {
+            lastFind = now
+            power.blink(Power.SWEEP_MS)
+            tunnel?.retry()
+        }
+    }
+
     private fun onTunnel() {
         members.clear()
         if (tunnel?.isUp() == true) {
@@ -793,6 +805,7 @@ class PttService : Service() {
                 members.seen(packet.sender, String(packet.body, Charsets.UTF_8), now)
                 link?.reply(packet.sender, hello())
                 link?.reply(packet.sender, version())
+                findPc()
             }
             Packet.AUDIO -> onAudio(packet, now)
             Packet.CALL -> onCall(packet)

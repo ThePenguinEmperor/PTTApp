@@ -66,9 +66,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         buildScreen()
         UpdateJob.schedule(this)
-        if (Setup.missing(this).isNotEmpty()) {
-            openOwn(SetupActivity::class.java)
-        }
+        offerSetup()
         onOpened(intent)
     }
 
@@ -82,8 +80,16 @@ class MainActivity : Activity() {
         super.onRestart()
         if (!inside) {
             Updater.postpone(this, 0L)
+            offerSetup()
+            return
         }
         inside = false
+    }
+
+    private fun offerSetup() {
+        if (Setup.missing(this).isNotEmpty()) {
+            openOwn(SetupActivity::class.java)
+        }
     }
 
     private fun onOpened(from: Intent) {

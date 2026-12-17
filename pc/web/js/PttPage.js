@@ -105,7 +105,7 @@ class PttPage {
     // #endregion layout
 
     /**
-     * Opens the settings popup: name, hear yourself and the talk key, saved at once on change.
+     * Opens the settings popup: name, hear yourself, the talk key and starting with Windows, saved at once on change.
      */
     open_settings() {
         let state = this.state;
@@ -125,7 +125,11 @@ class PttPage {
             oc.object_generate('div', { parent: box, row: 8, col: 1, col_span: 2, text: 'SOUND', class_name: 'ptt_section' });
             let holder = oc.object_generate('div', { parent: box, row: 9, col: 1, col_span: 2, sticky: 'w' });
             new ToggleSwitch(holder, { label: 'Hear myself after talking', checked: state.hear_self, on_change: on => this.api.save_settings(name.value, on) });
-            oc.object_generate('div', { parent: box, row: 10, col: 1, col_span: 2, text: 'Best with headphones; on speakers it can whistle.', class_name: 'ptt_muted_text' });
+            oc.object_generate('div', { parent: box, row: 10, col: 1, col_span: 2, text: 'Plays your message back when you stop, just as the others get it.', class_name: 'ptt_muted_text' });
+            oc.object_generate('div', { parent: box, row: 11, col: 1, col_span: 2, text: 'WINDOWS', class_name: 'ptt_section' });
+            let starter = oc.object_generate('div', { parent: box, row: 12, col: 1, col_span: 2, sticky: 'w' });
+            new ToggleSwitch(starter, { label: 'Start with Windows', checked: state.autostart, on_change: on => this.api.set_autostart(on) });
+            oc.object_generate('div', { parent: box, row: 13, col: 1, col_span: 2, text: 'Starts in the tray, so phones behind a VPN and updates always find this PC.', class_name: 'ptt_muted_text' });
         }, { width: 320 }, () => this.on_settings_closed()).open();
     }
 

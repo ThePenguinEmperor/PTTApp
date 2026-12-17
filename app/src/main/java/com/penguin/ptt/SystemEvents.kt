@@ -30,6 +30,7 @@ class SystemEvents : BroadcastReceiver() {
     }
 
     private fun restart(context: Context) {
+        Updater.clear(context)
         UpdateJob.schedule(context)
         if (!PttService.isOnline(context)) {
             return

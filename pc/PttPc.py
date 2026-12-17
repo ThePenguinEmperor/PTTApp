@@ -1,6 +1,6 @@
 """
 PTT for Windows, the companion of the Android app: a pywebview window built with jinker.
-Run the built PTT.exe, or from source: pythonw PttPc.py. Closing the window hides it in the tray.
+Run the built PTT.exe, or from source: pythonw PttPc.py. Closing the window hides it in the tray; --tray starts it there.
 """
 
 import os
@@ -11,6 +11,7 @@ import threading
 
 import webview
 
+import Autostart
 import OtaServer
 from Tray import Tray
 from Link import LAN, NET
@@ -52,6 +53,7 @@ class PttApi:
                 "where": self._where(), "notice": radio.notice(), "inviting": time.time() < radio.invite_until, "members": members,
                 "key_name": radio.settings["key_name"], "choosing_key": self._choosing_key,
                 "name": radio.settings["name"], "shown_name": radio.my_name, "hear_self": radio.settings["hear_self"],
+                "autostart": Autostart.is_on(),
                 "invite": dict(radio.invites[0]) if radio.invites else None}
 
     def choose(self, index):
@@ -120,13 +122,19 @@ class PttApi:
         """Saves this PC's name and the hear yourself option."""
         settings = self.radio.settings
         self.radio.update_settings(str(name), bool(hear_self), settings["key_code"], settings["key_name"])
+
+    def set_autostart(self, on):
+        """Starts PTT with Windows, or no longer."""
+        Autostart.set_on(bool(on))
     # endregion page_calls
 
     # region app
     def run(self):
         """Opens the window and the tray, then blocks until Quit."""
+        hidden = Autostart.TRAY in sys.argv
+        self.radio.set_watched(not hidden)
         self._window = webview.create_window("PTT", resource_path(os.path.join("web", "index.html")), js_api=self,
-                                             width=380, height=560, min_size=(320, 420))
+                                             width=380, height=560, min_size=(320, 420), hidden=hidden)
         self._window.events.closing += self._on_closing
         self._window.events.minimized += lambda: self.radio.set_watched(False)
         self._window.events.restored += lambda: self.radio.set_watched(True)
