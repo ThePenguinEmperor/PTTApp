@@ -1,6 +1,9 @@
 package com.penguin.ptt
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -14,17 +17,23 @@ import kotlin.math.abs
 
 /**
  * Volume keys for phones that keep them from VolumeKeys, as Android 12 does.
- * With the screen off Android passes the keys on only while music plays, so this plays silence and looks at the
- * volume every LOOK_MS. The volume is put back after each press while talking, so that it can move again.
- * A change of speaker or headset also moves the volume, but by more than a key does or just after talking starts.
+ * With the screen off Android passes the keys on only while music plays, so this plays silence and watches the volume.
+ * The volume is put back after each press while talking, so that it can move again.
+ * Before Android 14 the system tells about each press. Later ones merge those messages, so there this looks at the
+ * volume every LOOK_MS, where a change of speaker also moves it, by more than a key does or just after talking starts.
  */
-class SilentKeys(context: Context, private val service: PttService) {
+class SilentKeys(private val context: Context, private val service: PttService) {
 
     companion object {
         private const val RATE = 8000
         private const val LOOK_MS = 40L
         private const val SETTLE_MS = 350L
         private const val KEY_SHARE = 10
+        private const val ECHO_MS = 500L
+        private const val CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        private const val STREAM = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+        private const val VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
+        private const val OLD_VALUE = "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE"
         private const val TAG = "PttKeys"
         private val STREAMS = intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_VOICE_CALL)
 
@@ -44,24 +53,69 @@ class SilentKeys(context: Context, private val service: PttService) {
     private val look = Runnable { look() }
     private val before = HashMap<Int, Int>()
     private val known = HashMap<Int, Int>()
+    private val echoes = HashMap<Int, Long>()
+    private val isTold = Build.VERSION.SDK_INT < 34
+    private val told = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            onTold(intent.getIntExtra(STREAM, -1), intent.getIntExtra(VALUE, 0), intent.getIntExtra(OLD_VALUE, 0))
+        }
+    }
     private var startedAt = 0L
     private val silence = newSilence()
 
     init {
         silence.play()
-        look()
+        if (isTold) {
+            context.registerReceiver(told, IntentFilter(CHANGED))
+        } else {
+            look()
+        }
     }
 
     // region keys
     /** Stops the silence and leaves the volume keys to the phone. */
     fun close() {
         main.removeCallbacks(look)
+        if (isTold) {
+            context.unregisterReceiver(told)
+        }
         putBack()
         silence.release()
     }
 
+    private fun onTold(stream: Int, value: Int, old: Int) {
+        val now = SystemClock.uptimeMillis()
+        val isEcho = now - (echoes[stream] ?: -ECHO_MS) < ECHO_MS && value == known[stream]
+        if (stream !in STREAMS || value == old) {
+            return
+        }
+        if (isEcho) {
+            echoes.remove(stream)
+            return
+        }
+        onPress(stream, value, old, now)
+        main.removeCallbacks(look)
+        main.post(look)
+    }
+
     private fun look() {
         val now = SystemClock.uptimeMillis()
+        if (!isTold) {
+            readVolumes(now)
+        }
+        if (gesture.isReleased(now)) {
+            service.stopTalk()
+        }
+        if (before.isNotEmpty() && !service.talking) {
+            gesture.reset()
+            putBack()
+        }
+        if (!isTold || before.isNotEmpty()) {
+            main.postDelayed(look, LOOK_MS)
+        }
+    }
+
+    private fun readVolumes(now: Long) {
         for (stream in STREAMS) {
             val value = audio.getStreamVolume(stream)
             val old = known.put(stream, value) ?: value
@@ -75,14 +129,6 @@ class SilentKeys(context: Context, private val service: PttService) {
                 makeRoom(stream, value)
             }
         }
-        if (gesture.isReleased(now)) {
-            service.stopTalk()
-        }
-        if (before.isNotEmpty() && !service.talking) {
-            gesture.reset()
-            putBack()
-        }
-        main.postDelayed(look, LOOK_MS)
     }
 
     private fun onPress(stream: Int, value: Int, old: Int, now: Long) {
@@ -116,6 +162,7 @@ class SilentKeys(context: Context, private val service: PttService) {
         try {
             audio.setStreamVolume(stream, value, 0)
             known[stream] = audio.getStreamVolume(stream)
+            echoes[stream] = SystemClock.uptimeMillis()
         } catch (e: SecurityException) {
             Log.e(TAG, "volume: " + e.message)
         }
